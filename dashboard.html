@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title data-i18n="dashboardTitle">Unfinished videos</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">▶</span><span>Unfinished</span></div>
+    <select class="language-select" data-language-select data-i18n-label="language">
+      <option value="en">English</option>
+      <option value="vi">Tiếng Việt</option>
+      <option value="es">Español</option>
+      <option value="ja">日本語</option>
+    </select>
+  </header>
+  <main class="dashboard-shell">
+    <section class="hero">
+      <p class="eyebrow" data-i18n="library">PERSONAL LIBRARY</p>
+      <h1 data-i18n="continueTitle">Continue where you left off.</h1>
+      <p id="summary" class="muted" data-i18n="loadingList">Loading your list…</p>
+    </section>
+    <section class="toolbar">
+      <label class="search"><span>⌕</span><input id="search" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Search videos or channels…"></label>
+      <select id="sort" data-i18n-label="sortLabel">
+        <option value="recent" data-i18n="sortRecent">Recently found</option>
+        <option value="progress-desc" data-i18n="sortProgressDesc">Closest to finished</option>
+        <option value="progress-asc" data-i18n="sortProgressAsc">Just started</option>
+        <option value="title" data-i18n="sortTitle">By title</option>
+      </select>
+    </section>
+    <section id="empty" class="empty hidden">
+      <div class="empty-icon">▶</div>
+      <h2 data-i18n="emptyTitle">No unfinished videos yet</h2>
+      <p data-i18n="emptyText">Use Scan from the extension popup to build your list.</p>
+    </section>
+    <section id="grid" class="video-grid" aria-live="polite"></section>
+  </main>
+  <template id="cardTemplate">
+    <article class="video-card">
+      <a class="thumb-link" target="_blank" rel="noreferrer">
+        <img class="thumbnail" alt="" loading="lazy">
+        <span class="progress-label"></span>
+        <span class="progress-track"><span class="progress-fill"></span></span>
+      </a>
+      <div class="card-content">
+        <a class="video-title" target="_blank" rel="noreferrer"></a>
+        <p class="channel"></p>
+        <div class="card-footer">
+          <span class="remaining"></span>
+          <button class="remove" data-i18n-title="remove" title="Remove from dashboard" aria-label="Remove from dashboard">×</button>
+        </div>
+      </div>
+    </article>
+  </template>
+  <script src="i18n.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>
