@@ -1,7 +1,7 @@
 # YouTube Unfinished Dashboard 🎬
 
 [![Manifest V3](https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-blue.svg)](https://developer.chrome.com/docs/extensions/mv3/intro/)
-[![Version](https://img.shields.io/badge/version-2.1.0-green.svg)](https://github.com)
+[![Version](https://img.shields.io/badge/version-2.1.0-green.svg)](https://github.com/KazinMintori/Youtube-Unfinished-Dashboard/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Privacy Friendly](https://img.shields.io/badge/Privacy-100%25%20Local-success.svg)](#privacy--security)
 [![Multi-language](https://img.shields.io/badge/Languages-EN%20%7C%20VI%20%7C%20ES%20%7C%20JA-orange.svg)](#languages)
@@ -66,7 +66,7 @@ You can install this extension using either the pre-built ZIP package (recommend
 
 ```bash
 # Clone the repository
-git clone https://github.com/<your-username>/youtube-unfinished-dashboard.git
+git clone https://github.com/KazinMintori/Youtube-Unfinished-Dashboard.git
 
 # Or click "Code" -> "Download ZIP" on GitHub and extract it
 ```
@@ -146,7 +146,7 @@ Bạn có thể cài đặt bằng **File ZIP** (khuyên dùng) hoặc từ **m�
 #### Cách 2: Tải hoặc Clone mã nguồn
 
 ```bash
-git clone https://github.com/<tai-khoan-cua-ban>/youtube-unfinished-dashboard.git
+git clone https://github.com/KazinMintori/Youtube-Unfinished-Dashboard.git
 ```
 Hoặc bấm nút xanh **Code** trên GitHub $\rightarrow$ chọn **Download ZIP**, sau đó thực hiện theo các bước 4 - 8 như ở Cách 1.
 
