@@ -1,4 +1,4 @@
-# YouTube Unfinished Dashboard 🎬
+# YouTube Unfinished Dashboard
 
 [![Manifest V3](https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-blue.svg)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![Version](https://img.shields.io/badge/version-2.1.0-green.svg)](https://github.com/KazinMintori/Youtube-Unfinished-Dashboard/releases)
@@ -12,7 +12,7 @@
 
 ---
 
-## 🌐 Languages / Ngôn ngữ
+## Languages / Ngôn ngữ
 
 - [English Documentation](#english-documentation)
   - [Key Features](#key-features)
@@ -29,18 +29,18 @@
 ---
 
 <a name="english-documentation"></a>
-## 🇬🇧 English Documentation
+## English Documentation
 
 ### Key Features
 
-- 🔍 **Smart Watch History Scanner**: Inspects YouTube Watch History, identifies unfinished videos by detecting progress bars, and extracts accurate progress percentages.
-- 📊 **Dedicated Local Dashboard**: Clean, responsive tab showcasing all your unfinished videos with thumbnails, channel names, watch progress, and remaining time.
-- ⚡ **Real-time Live Batches**: Discovered videos appear on your dashboard in real-time as the scan progresses.
-- 🔎 **Search & Multi-criteria Sorting**:
+- **Smart Watch History Scanner**: Inspects YouTube Watch History, identifies unfinished videos by detecting progress bars, and extracts accurate progress percentages.
+- **Dedicated Local Dashboard**: Clean, responsive tab showcasing all your unfinished videos with thumbnails, channel names, watch progress, and remaining time.
+- **Real-time Live Batches**: Discovered videos appear on your dashboard in real-time as the scan progresses.
+- **Search & Multi-criteria Sorting**:
   - Filter by title or channel name.
   - Sort by: *Recently found*, *Closest to finished*, *Just started*, or *By title*.
-- 🌐 **Built-in Multilingual Support**: English, Tiếng Việt (Vietnamese), Español (Spanish), and 日本語 (Japanese).
-- 🛡️ **Zero Telemetry / 100% Offline Privacy**: All metadata stays inside your browser (`chrome.storage.local`). Nothing is ever sent to third-party servers.
+- **Built-in Multilingual Support**: English, Tiếng Việt (Vietnamese), Español (Spanish), and 日本語 (Japanese).
+- **Zero Telemetry / 100% Offline Privacy**: All metadata stays inside your browser (`chrome.storage.local`). Nothing is ever sent to third-party servers.
 
 ---
 
@@ -60,7 +60,7 @@ You can install this extension using either the pre-built ZIP package (recommend
 5. In the top-right corner, toggle on **Developer mode**.
 6. Click the **Load unpacked** button (top-left).
 7. Select the extracted folder containing `manifest.json`.
-8. The extension icon ▶ will now appear in your browser toolbar! (Pin it for easy access).
+8. The extension icon will now appear in your browser toolbar! (Pin it for easy access).
 
 #### Option 2: Clone or Download Source Code
 
@@ -80,10 +80,10 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 2. Click **Scan**:
    - The extension will automatically open (or switch to) your YouTube Watch History tab in the background.
    - It begins scanning backwards through your history.
-3. Click **Open dashboard →** in the popup:
+3. Click **Open dashboard ->** in the popup:
    - Browse all unfinished videos found so far.
    - Click any thumbnail or title to resume watching directly from where you left off on YouTube.
-   - Remove videos you don't want to keep using the `×` button.
+   - Remove videos you don't want to keep using the remove button.
 4. Click **Stop** anytime to pause scanning. The extension automatically remembers the exact scan position for future continuation.
 
 ---
@@ -110,18 +110,18 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 ---
 
 <a name="hướng-dẫn-tiếng-việt"></a>
-## 🇻🇳 Hướng dẫn Tiếng Việt
+## Hướng dẫn Tiếng Việt
 
 ### Tính năng nổi bật
 
-- 🎯 **Duyệt Lịch sử YouTube thông minh**: Tự động phát hiện các video chưa xem xong (có thanh tiến trình đỏ) trên trang Lịch sử YouTube (`youtube.com/feed/history`).
-- 📋 **Bảng điều khiển (Dashboard) trực quan**: Hiển thị danh sách video kèm ảnh bìa thumbnail, kênh, thời lượng còn lại và thanh % đã xem.
-- ⚡ **Cập nhật trực tiếp theo thời gian thực**: Video tìm thấy sẽ xuất hiện ngay trên Dashboard mà không cần chờ quét xong toàn bộ.
-- 🔍 **Tìm kiếm & Bộ lọc linh hoạt**:
+- **Duyệt Lịch sử YouTube thông minh**: Tự động phát hiện các video chưa xem xong (có thanh tiến trình đỏ) trên trang Lịch sử YouTube (`youtube.com/feed/history`).
+- **Bảng điều khiển (Dashboard) trực quan**: Hiển thị danh sách video kèm ảnh bìa thumbnail, kênh, thời lượng còn lại và thanh % đã xem.
+- **Cập nhật trực tiếp theo thời gian thực**: Video tìm thấy sẽ xuất hiện ngay trên Dashboard mà không cần chờ quét xong toàn bộ.
+- **Tìm kiếm & Bộ lọc linh hoạt**:
   - Tìm kiếm nhanh theo tên video hoặc tên kênh.
   - Sắp xếp theo: *Mới tìm thấy*, *Sắp xem xong*, *Mới bắt đầu xem*, *Theo tiêu đề (A-Z)*.
-- 🔄 **Khả năng tự hồi phục & lưu vị trí**: Tự động ghi nhớ vị trí đã quét. Nếu tắt trình duyệt hoặc bấm Dừng (Stop), lần quét sau sẽ tự động nối tiếp điểm dừng trước đó.
-- 🔒 **Bảo mật tuyệt đối**: Dữ liệu lưu 100% trên máy của bạn (`chrome.storage.local`), không gửi bất kỳ dữ liệu nào ra máy chủ bên ngoài.
+- **Khả năng tự hồi phục & lưu vị trí**: Tự động ghi nhớ vị trí đã quét. Nếu tắt trình duyệt hoặc bấm Dừng (Stop), lần quét sau sẽ tự động nối tiếp điểm dừng trước đó.
+- **Bảo mật tuyệt đối**: Dữ liệu lưu 100% trên máy của bạn (`chrome.storage.local`), không gửi bất kỳ dữ liệu nào ra máy chủ bên ngoài.
 
 ---
 
@@ -141,14 +141,14 @@ Bạn có thể cài đặt bằng **File ZIP** (khuyên dùng) hoặc từ **m�
 5. Bật công tắc **Chế độ dành cho nhà phát triển (Developer mode)** ở góc trên bên phải.
 6. Nhấp vào nút **Tải tiện ích đã giải nén (Load unpacked)** ở góc trên bên trái.
 7. Chọn thư mục mà bạn vừa giải nén (thư mục chứa file `manifest.json`).
-8. Hoàn tất! Biểu tượng ▶ của tiện ích sẽ xuất hiện trên thanh công cụ của trình duyệt (hãy ghim icon lên để tiện dùng).
+8. Hoàn tất! Biểu tượng của tiện ích sẽ xuất hiện trên thanh công cụ của trình duyệt (hãy ghim icon lên để tiện dùng).
 
 #### Cách 2: Tải hoặc Clone mã nguồn
 
 ```bash
 git clone https://github.com/KazinMintori/Youtube-Unfinished-Dashboard.git
 ```
-Hoặc bấm nút xanh **Code** trên GitHub $\rightarrow$ chọn **Download ZIP**, sau đó thực hiện theo các bước 4 - 8 như ở Cách 1.
+Hoặc bấm nút xanh **Code** trên GitHub -> chọn **Download ZIP**, sau đó thực hiện theo các bước 4 - 8 như ở Cách 1.
 
 ---
 
@@ -157,10 +157,10 @@ Hoặc bấm nút xanh **Code** trên GitHub $\rightarrow$ chọn **Download ZIP
 1. Bấm vào biểu tượng extension trên thanh công cụ trình duyệt.
 2. Bấm nút **Scan** (Quét):
    - Tiện ích sẽ mở trang Lịch sử xem YouTube trong một tab ngầm và bắt đầu cuộn quét các video chưa xem xong.
-3. Bấm **Open dashboard →** (Mở bảng điều khiển):
+3. Bấm **Open dashboard ->** (Mở bảng điều khiển):
    - Xem danh sách video đang xem dở.
    - Nhấp vào video để mở lại và xem tiếp đúng đoạn đang dừng.
-   - Nhấn nút `×` để xoá video khỏi danh sách nếu không muốn xem nữa (tiện ích sẽ ghi nhớ để không quét lại video này).
+   - Nhấn nút xoá (x) để xoá video khỏi danh sách nếu không muốn xem nữa (tiện ích sẽ ghi nhớ để không quét lại video này).
 4. Bạn có thể bấm **Stop** bất cứ lúc nào để dừng quét.
 
 ---
@@ -172,7 +172,7 @@ Hoặc bấm nút xanh **Code** trên GitHub $\rightarrow$ chọn **Download ZIP
 
 ---
 
-## 🛠️ Development & Packaging
+## Development & Packaging
 
 To create a clean release ZIP package locally, run:
 
@@ -185,6 +185,6 @@ The output zip will be placed in the `dist/` directory, ready to be uploaded to 
 
 ---
 
-## 📄 License
+## License
 
 Distributed under the [MIT License](LICENSE).
