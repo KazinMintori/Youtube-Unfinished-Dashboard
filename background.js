@@ -78,8 +78,7 @@ async function finishControl(reason, details = {}) {
   await patchState({ scanning: false, phase: reason, reason, ...details });
 }
 
-async function startInTab(tab) {
-  const mode = await chooseMode();
+async function startInTab(tab, mode = "fresh") {
   const control = {
     active: true,
     tabId: tab.id,
@@ -119,6 +118,16 @@ async function beginScan() {
     return { ok: true, alreadyRunning: true };
   }
 
+  // A user-initiated scan is always a complete scan from the top. Dismissed IDs
+  // only hide cards for the current scan; clearing them here lets a later scan
+  // rediscover videos that are still unfinished.
+  await chrome.storage.local.set({
+    dismissedIds: [],
+    scanRecoveryCheckpoint: null,
+    scanCompletedMarker: null,
+    scanLiveResults: null
+  });
+
   const tabs = await chrome.tabs.query({ url: `${HISTORY_URL}*` });
   let tab = tabs.find((item) => !item.discarded) || tabs[0];
   if (!tab) tab = await chrome.tabs.create({ url: HISTORY_URL, active: true });
@@ -127,7 +136,7 @@ async function beginScan() {
     tab = await chrome.tabs.get(tab.id);
   }
   if (tab.url !== HISTORY_URL) tab = await chrome.tabs.update(tab.id, { url: HISTORY_URL });
-  return startInTab(tab);
+  return startInTab(tab, "fresh");
 }
 
 async function stopScan() {

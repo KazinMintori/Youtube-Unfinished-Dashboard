@@ -1,7 +1,7 @@
 # YouTube Unfinished Dashboard
 
 [![Manifest V3](https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-blue.svg)](https://developer.chrome.com/docs/extensions/mv3/intro/)
-[![Version](https://img.shields.io/badge/version-2.1.0-green.svg)](https://github.com/KazinMintori/Youtube-Unfinished-Dashboard/releases)
+[![Version](https://img.shields.io/badge/version-2.1.1-green.svg)](https://github.com/KazinMintori/Youtube-Unfinished-Dashboard/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Privacy Friendly](https://img.shields.io/badge/Privacy-100%25%20Local-success.svg)](#privacy--security)
 [![Multi-language](https://img.shields.io/badge/Languages-EN%20%7C%20VI%20%7C%20ES%20%7C%20JA-orange.svg)](#languages)
@@ -79,18 +79,19 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 1. Click the **Unfinished** extension icon in your browser toolbar.
 2. Click **Scan**:
    - The extension will automatically open (or switch to) your YouTube Watch History tab in the background.
-   - It begins scanning backwards through your history.
+   - It starts a complete scan from the top of your history every time.
 3. Click **Open dashboard ->** in the popup:
    - Browse all unfinished videos found so far.
    - Click any thumbnail or title to resume watching directly from where you left off on YouTube.
-   - Remove videos you don't want to keep using the remove button.
-4. Click **Stop** anytime to pause scanning. The extension automatically remembers the exact scan position for future continuation.
+   - Remove videos from the current results using the remove button. If they are still unfinished, the next scan will find them again.
+4. Click **Stop** anytime to end the current scan. The next click on **Scan** starts a new complete scan from the top.
 
 ---
 
 ### Reliability & Architecture
 
 - **Automatic Continuation**: Remembers scan checkpoints. Browser freeze, tab discard, browser restart, or wake from sleep are detected and recovered gracefully.
+- **Fresh Manual Scans**: Every click on **Scan** starts again from the top and clears temporary dismissals from the previous result set.
 - **Background Tab Protection**: Prevents Chrome from discarding the scanning tab while an active scan is running.
 - **Atomic Storage Commits**: Updates local storage efficiently without redundant I/O cycles.
 - **Completed Marker**: Deletes heavy intermediate recovery snapshots upon reaching the bottom of history, maintaining high performance and minimal memory footprint.
@@ -156,12 +157,12 @@ Hoặc bấm nút xanh **Code** trên GitHub -> chọn **Download ZIP**, sau đ�
 
 1. Bấm vào biểu tượng extension trên thanh công cụ trình duyệt.
 2. Bấm nút **Scan** (Quét):
-   - Tiện ích sẽ mở trang Lịch sử xem YouTube trong một tab ngầm và bắt đầu cuộn quét các video chưa xem xong.
+   - Tiện ích sẽ mở trang Lịch sử xem YouTube trong một tab ngầm và luôn quét đầy đủ lại từ đầu để tìm các video chưa xem xong.
 3. Bấm **Open dashboard ->** (Mở bảng điều khiển):
    - Xem danh sách video đang xem dở.
    - Nhấp vào video để mở lại và xem tiếp đúng đoạn đang dừng.
-   - Nhấn nút xoá (x) để xoá video khỏi danh sách nếu không muốn xem nữa (tiện ích sẽ ghi nhớ để không quét lại video này).
-4. Bạn có thể bấm **Stop** bất cứ lúc nào để dừng quét.
+   - Nhấn nút xoá (x) để ẩn video khỏi kết quả hiện tại. Nếu video vẫn chưa xem xong, lần quét tiếp theo sẽ tìm thấy video đó trở lại.
+4. Bạn có thể bấm **Stop** bất cứ lúc nào để kết thúc lượt quét hiện tại. Lần bấm **Scan** tiếp theo sẽ quét đầy đủ lại từ đầu.
 
 ---
 
