@@ -1,7 +1,7 @@
 # YouTube Unfinished Dashboard
 
 [![Manifest V3](https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-blue.svg)](https://developer.chrome.com/docs/extensions/mv3/intro/)
-[![Version](https://img.shields.io/badge/version-2.1.2-green.svg)](https://github.com/KazinMintori/Youtube-Unfinished-Dashboard/releases)
+[![Version](https://img.shields.io/badge/version-2.1.3-green.svg)](https://github.com/KazinMintori/Youtube-Unfinished-Dashboard/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Privacy Friendly](https://img.shields.io/badge/Privacy-100%25%20Local-success.svg)](#privacy--security)
 [![Multi-language](https://img.shields.io/badge/Languages-EN%20%7C%20VI%20%7C%20ES%20%7C%20JA-orange.svg)](#languages)
@@ -92,7 +92,7 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 
 - **Automatic Continuation**: Remembers scan checkpoints. Browser freeze, tab discard, browser restart, or wake from sleep are detected and recovered gracefully.
 - **Fresh Manual Scans**: Every click on **Scan** starts again from the top and clears temporary dismissals from the previous result set.
-- **Completed Video Cleanup**: After a complete scan, videos that have reached 100% are removed from the dashboard automatically.
+- **Completed Video Cleanup**: As videos are rescanned, stale dashboard entries are removed and only videos that are still unfinished are added back.
 - **Background Tab Protection**: Prevents Chrome from discarding the scanning tab while an active scan is running.
 - **Atomic Storage Commits**: Updates local storage efficiently without redundant I/O cycles.
 - **Completed Marker**: Deletes heavy intermediate recovery snapshots upon reaching the bottom of history, maintaining high performance and minimal memory footprint.

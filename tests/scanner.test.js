@@ -64,3 +64,43 @@ test("a partial scan preserves old results that it has not reached", () => {
     ["older-unseen-video", "recent-video"]
   );
 });
+
+test("a partial scan removes a stale result once that video is observed as complete", () => {
+  const { finalizeResults } = loadHooks();
+  const existing = [
+    { id: "now-complete", progress: 40 },
+    { id: "older-unseen-video", progress: 25 }
+  ];
+  const current = [{ id: "now-complete", progress: 100 }];
+
+  const result = finalizeResults(
+    existing,
+    current,
+    1,
+    97,
+    [],
+    "stopped",
+    new Set(["now-complete"])
+  );
+
+  assert.deepEqual(
+    Array.from(result, (video) => video.id),
+    ["older-unseen-video"]
+  );
+});
+
+test("an observed card with no progress removes its stale dashboard result", () => {
+  const { mergeResults } = loadHooks();
+  const existing = [{ id: "watched-without-progress-bar", progress: 35 }];
+
+  const result = mergeResults(
+    existing,
+    [],
+    1,
+    97,
+    [],
+    new Set(["watched-without-progress-bar"])
+  );
+
+  assert.deepEqual(Array.from(result), []);
+});

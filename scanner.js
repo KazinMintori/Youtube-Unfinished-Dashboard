@@ -204,23 +204,27 @@
     return added;
   }
 
-  function mergeResults(existing, current, min, max, dismissedIds = []) {
+  function mergeResults(existing, current, min, max, dismissedIds = [], observedIds = []) {
     const dismissed = new Set(dismissedIds);
     const merged = new Map(
       existing.filter((video) => !dismissed.has(video.id)).map((video) => [video.id, video])
     );
+    // Remove the stale snapshot for every card inspected in this scan. Only
+    // videos that still satisfy the unfinished range are added back below.
+    // Unseen history remains untouched when a scan stops partway through.
+    for (const id of observedIds) merged.delete(id);
     current
       .filter((video) => video.progress >= min && video.progress <= max && !dismissed.has(video.id))
       .forEach((video) => merged.set(video.id, video));
     return Array.from(merged.values());
   }
 
-  function finalizeResults(existing, current, min, max, dismissedIds, reason) {
+  function finalizeResults(existing, current, min, max, dismissedIds, reason, observedIds = []) {
     // Only a scan that reached the bottom is authoritative. Replacing its old
     // results removes videos that are now complete, while partial scans still
     // merge so stopping or an interruption cannot discard unseen history.
     const baseline = reason === "completed" ? [] : existing;
-    return mergeResults(baseline, current, min, max, dismissedIds);
+    return mergeResults(baseline, current, min, max, dismissedIds, observedIds);
   }
 
   function buildCheckpoint() {
@@ -249,7 +253,7 @@
     const min = Number(settings.minProgress) || 1;
     const max = Number(settings.maxProgress) || 97;
     const current = Array.from(candidates.values());
-    const durableVideos = mergeResults(existing, current, min, max, dismissedIds);
+    const durableVideos = mergeResults(existing, current, min, max, dismissedIds, seenIds);
     const dismissed = new Set(dismissedIds);
     const visibleCandidates = current.filter((video) =>
       video.progress >= min && video.progress <= max && !dismissed.has(video.id)
@@ -415,7 +419,8 @@
       min,
       max,
       dismissedIds,
-      reason
+      reason,
+      seenIds
     );
     finalVideos.sort((a, b) => (b.discoveredAt || "").localeCompare(a.discoveredAt || ""));
     const completed = reason === "completed" || reason === "synced";
@@ -491,7 +496,8 @@
         Array.from(candidates.values()),
         min,
         max,
-        dismissedIds
+        dismissedIds,
+        seenIds
       );
       await chrome.storage.local.set({
         videos: merged,
