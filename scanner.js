@@ -215,6 +215,14 @@
     return Array.from(merged.values());
   }
 
+  function finalizeResults(existing, current, min, max, dismissedIds, reason) {
+    // Only a scan that reached the bottom is authoritative. Replacing its old
+    // results removes videos that are now complete, while partial scans still
+    // merge so stopping or an interruption cannot discard unseen history.
+    const baseline = reason === "completed" ? [] : existing;
+    return mergeResults(baseline, current, min, max, dismissedIds);
+  }
+
   function buildCheckpoint() {
     return {
       hidden: true,
@@ -401,12 +409,13 @@
     const min = Number(settings.minProgress) || 1;
     const max = Number(settings.maxProgress) || 97;
     const progressReadFailed = totalScanned > 0 && candidates.size === 0;
-    let finalVideos = mergeResults(
+    let finalVideos = finalizeResults(
       existing,
       Array.from(candidates.values()),
       min,
       max,
-      dismissedIds
+      dismissedIds,
+      reason
     );
     finalVideos.sort((a, b) => (b.discoveredAt || "").localeCompare(a.discoveredAt || ""));
     const completed = reason === "completed" || reason === "synced";
@@ -667,6 +676,6 @@
   });
 
   if (window.__YT_UNFINISHED_ENABLE_TEST_HOOKS__) {
-    window.__YT_UNFINISHED_TEST_HOOKS__ = { mergeResults, compactVideo };
+    window.__YT_UNFINISHED_TEST_HOOKS__ = { mergeResults, finalizeResults, compactVideo };
   }
 })();
