@@ -1,7 +1,7 @@
 # YouTube Unfinished Dashboard
 
 [![Manifest V3](https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-blue.svg)](https://developer.chrome.com/docs/extensions/mv3/intro/)
-[![Version](https://img.shields.io/badge/version-2.1.3-green.svg)](https://github.com/KazinMintori/Youtube-Unfinished-Dashboard/releases)
+[![Version](https://img.shields.io/badge/version-2.1.4-green.svg)](https://github.com/KazinMintori/Youtube-Unfinished-Dashboard/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Privacy Friendly](https://img.shields.io/badge/Privacy-100%25%20Local-success.svg)](#privacy--security)
 [![Multi-language](https://img.shields.io/badge/Languages-EN%20%7C%20VI%20%7C%20ES%20%7C%20JA-orange.svg)](#languages)
@@ -40,6 +40,7 @@
   - Filter by title or channel name.
   - Sort by: *Recently found*, *Closest to finished*, *Just started*, or *By title*.
 - **Built-in Multilingual Support**: English, Tiếng Việt (Vietnamese), Español (Spanish), and 日本語 (Japanese).
+- **History Deletion Cleanup**: After a complete history scan, videos removed from YouTube Watch History are removed from the dashboard too.
 - **Zero Telemetry / 100% Offline Privacy**: All metadata stays inside your browser (`chrome.storage.local`). Nothing is ever sent to third-party servers.
 
 ---
@@ -85,6 +86,7 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
    - Click any thumbnail or title to resume watching directly from where you left off on YouTube.
    - Remove videos from the current results using the remove button. If they are still unfinished, the next scan will find them again.
 4. Click **Stop** anytime to end the current scan. The next click on **Scan** starts a new complete scan from the top.
+5. After a complete scan, videos deleted from YouTube Watch History are automatically removed from the dashboard.
 
 ---
 
@@ -123,6 +125,7 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
   - Tìm kiếm nhanh theo tên video hoặc tên kênh.
   - Sắp xếp theo: *Mới tìm thấy*, *Sắp xem xong*, *Mới bắt đầu xem*, *Theo tiêu đề (A-Z)*.
 - **Khả năng tự hồi phục & lưu vị trí**: Tự động ghi nhớ vị trí đã quét. Nếu tắt trình duyệt hoặc bấm Dừng (Stop), lần quét sau sẽ tự động nối tiếp điểm dừng trước đó.
+- **Tự động dọn video đã xóa**: Sau khi quét đầy đủ Lịch sử xem, video không còn trong YouTube Watch History cũng sẽ được xóa khỏi Dashboard.
 - **Bảo mật tuyệt đối**: Dữ liệu lưu 100% trên máy của bạn (`chrome.storage.local`), không gửi bất kỳ dữ liệu nào ra máy chủ bên ngoài.
 
 ---
@@ -165,6 +168,7 @@ Hoặc bấm nút xanh **Code** trên GitHub -> chọn **Download ZIP**, sau đ�
    - Nhấn nút xoá (x) để ẩn video khỏi kết quả hiện tại. Nếu video vẫn chưa xem xong, lần quét tiếp theo sẽ tìm thấy video đó trở lại.
 4. Bạn có thể bấm **Stop** bất cứ lúc nào để kết thúc lượt quét hiện tại. Lần bấm **Scan** tiếp theo sẽ quét đầy đủ lại từ đầu.
 5. Sau khi quét đầy đủ, các video đã xem xong sẽ tự động được loại khỏi Dashboard.
+6. Nếu video đã bị xóa khỏi Lịch sử xem YouTube, video đó cũng sẽ tự động được loại khỏi Dashboard sau lượt quét đầy đủ.
 
 ---
 

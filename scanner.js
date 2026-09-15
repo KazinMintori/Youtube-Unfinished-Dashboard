@@ -25,7 +25,6 @@
   let headAnchorIds = [];
   let cursorAnchorIds = [];
   let headOverlapFound = false;
-  let checkpointWasCompleted = false;
   let targetScrollY = 0;
   let totalScanned = 0;
   let scrolls = 0;
@@ -361,12 +360,10 @@
       "scanCompletedMarker"
     ]);
     if (mode === "headOnly" && scanCompletedMarker?.headAnchorIds?.length) {
-      checkpointWasCompleted = true;
       baselineIds = new Set(scanCompletedMarker.headAnchorIds);
       return true;
     }
     if (!scanRecoveryCheckpoint) return false;
-    checkpointWasCompleted = false;
     targetScrollY = Number(scanRecoveryCheckpoint.targetScrollY) || 0;
     candidates = new Map((scanRecoveryCheckpoint.candidates || []).map((video) => [video.id, video]));
     seenIds = new Set(scanRecoveryCheckpoint.seenIds || []);
@@ -535,7 +532,6 @@
     headAnchorIds = [];
     cursorAnchorIds = [];
     headOverlapFound = false;
-    checkpointWasCompleted = false;
     targetScrollY = 0;
     totalScanned = 0;
     scrolls = 0;
@@ -572,11 +568,11 @@
     }
     await publishLive(true);
 
-    if (hasCheckpoint && headOverlapFound && checkpointWasCompleted) {
-      await finalize("synced");
-      return;
-    }
-    if (hasCheckpoint && headOverlapFound && !checkpointWasCompleted && targetScrollY > root.scrollTop) {
+    // A previous completed marker only tells us where the last scan started;
+    // it cannot prove that older dashboard videos still exist in Watch History.
+    // Continue to the bottom so deleted videos are removed by the authoritative
+    // full-scan commit in finalizeResults().
+    if (hasCheckpoint && headOverlapFound && targetScrollY > root.scrollTop) {
       root.scrollTo({ top: targetScrollY, behavior: "auto" });
       await sleep(400);
       collectVisible();
@@ -601,11 +597,7 @@
       const added = collectVisible();
       await publishLive();
 
-      if (hasCheckpoint && headOverlapFound && checkpointWasCompleted) {
-        await finalize("synced");
-        return;
-      }
-      if (hasCheckpoint && headOverlapFound && !checkpointWasCompleted &&
+      if (hasCheckpoint && headOverlapFound &&
           targetScrollY > root.scrollTop && root.scrollHeight >= targetScrollY) {
         root.scrollTo({ top: targetScrollY, behavior: "auto" });
         await sleep(300);

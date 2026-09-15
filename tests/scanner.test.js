@@ -52,6 +52,22 @@ test("a completed full scan replaces stale dashboard results", () => {
   );
 });
 
+test("a completed full scan removes videos deleted from watch history", () => {
+  const { finalizeResults } = loadHooks();
+  const existing = [
+    { id: "deleted-from-history", progress: 40 },
+    { id: "still-in-history", progress: 20 }
+  ];
+  const current = [{ id: "still-in-history", progress: 35 }];
+
+  const result = finalizeResults(existing, current, 1, 97, [], "completed");
+
+  assert.deepEqual(
+    Array.from(result, (video) => video.id),
+    ["still-in-history"]
+  );
+});
+
 test("a partial scan preserves old results that it has not reached", () => {
   const { finalizeResults } = loadHooks();
   const existing = [{ id: "older-unseen-video", progress: 40 }];
