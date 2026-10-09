@@ -36,7 +36,8 @@ async function updateStatus() {
   const busy = Boolean(scanState.scanning);
   scanButton.classList.toggle("hidden", busy);
   stopButton.classList.toggle("hidden", !busy);
-  stopButton.disabled = ["stopping", "saving"].includes(scanState.phase);
+  stopButton.disabled = false;
+  stopButton.textContent = AppI18n.t(["stopping", "saving"].includes(scanState.phase) ? "forceStop" : "stop");
 }
 
 scanButton.addEventListener("click", async () => {
@@ -52,6 +53,26 @@ stopButton.addEventListener("click", async () => {
   stopButton.disabled = true;
   statusBox.textContent = AppI18n.t("statusStopping");
   await chrome.runtime.sendMessage({ type: "STOP_SCAN_REQUEST" }).catch(() => {});
+  await updateStatus();
+});
+
+const resetButton = $("#reset");
+const resetDialog = $("#resetDialog");
+resetButton.addEventListener("click", () => resetDialog.showModal());
+resetDialog.addEventListener("close", async () => {
+  if (resetDialog.returnValue !== "reset") return;
+  resetButton.disabled = true;
+  statusBox.textContent = AppI18n.t("statusResetting");
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "RESET_EXTENSION_REQUEST" });
+    if (!result?.ok) throw new Error("resetFailed");
+    await AppI18n.init();
+    await updateStatus();
+  } catch {
+    statusBox.textContent = AppI18n.t("resetFailed");
+  } finally {
+    resetButton.disabled = false;
+  }
 });
 
 $("#dashboardLink").addEventListener("click", (event) => {

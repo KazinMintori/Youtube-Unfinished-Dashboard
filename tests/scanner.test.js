@@ -4,13 +4,13 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function loadHooks() {
+function loadHooks(computedStyle = () => ({ getPropertyValue: () => "", transform: "none" })) {
   const window = {
     __YT_UNFINISHED_ENABLE_TEST_HOOKS__: true,
     addEventListener() {}
   };
   const document = { addEventListener() {} };
-  const chrome = { runtime: { onMessage: { addListener() {} } } };
+  const chrome = { runtime: { onMessage: { addListener() {} }, async sendMessage() { return { ok: false }; } } };
   const source = fs.readFileSync(path.join(__dirname, "..", "scanner.js"), "utf8");
 
   vm.runInNewContext(source, {
@@ -24,7 +24,7 @@ function loadHooks() {
     Set,
     Promise,
     MutationObserver: class {},
-    getComputedStyle() { return {}; },
+    getComputedStyle: computedStyle,
     setTimeout,
     clearTimeout
   });
@@ -50,6 +50,179 @@ test("a completed full scan replaces stale dashboard results", () => {
     Array.from(result, (video) => video.id),
     ["still-unfinished", "new-unfinished"]
   );
+});
+
+function progressNode({ width = "", aria = "", rect = 40, parent = 200 } = {}) {
+  return {
+    style: { width, getPropertyValue: () => "" },
+    getAttribute: (key) => key === "aria-valuenow" ? aria : "",
+    getBoundingClientRect: () => ({ width: rect }),
+    parentElement: { getBoundingClientRect: () => ({ width: parent }) }
+  };
+}
+
+test("progress ignores overlay container width and measures pixel bars as a ratio", () => {
+  const { progressFromCard } = loadHooks();
+  const overlay = { ...progressNode({ width: "100%" }), querySelector: () => null };
+  const bar = progressNode({ width: "40px" });
+  const card = { querySelector: () => overlay,
+    querySelectorAll: (selector) => selector.includes("#progress") ? [bar] : [] };
+  assert.equal(progressFromCard(card), 20);
+});
+
+test("progress uses a percentage from the actual bar", () => {
+  const { progressFromCard } = loadHooks();
+  const bar = progressNode({ width: "43.5%" });
+  assert.equal(progressFromCard({ querySelector: () => null, querySelectorAll: () => [bar] }), 43.5);
+});
+
+function scannerHarness(options = {}) {
+  let now = 100000;
+  let listener;
+  let finished;
+  let metadataReads = 0;
+  let reportCount = 0;
+  const storage = { scanControl: { active: true, sessionId: "test-session" }, videos: [] };
+  const writes = [];
+  const root = { scrollTop: 0, scrollHeight: options.atBottom ? 800 : 10000, scrollTo() {}, scrollBy() {} };
+  const link = { href: "https://www.youtube.com/watch?v=abc", matches: () => true,
+    getAttribute: () => "A video", textContent: "A video" };
+  const bar = progressNode({ width: "25%" });
+  const card = {
+    matches: () => false, scrollIntoView() {},
+    querySelectorAll(selector) {
+      if (selector.startsWith("a[")) { metadataReads++; return [link]; }
+      return selector.includes("#progress") ? [bar] : [];
+    },
+    querySelector: (selector) => selector.startsWith("#video-title") ? link : null
+  };
+  const document = {
+    scrollingElement: root, documentElement: root, hidden: false, addEventListener() {},
+    querySelector: (selector) => selector === "ytd-browse" ? null : card,
+    querySelectorAll: (selector) => {
+      if (selector.includes("spinner")) return options.loading ? [{ getBoundingClientRect: () => ({ height: 20 }) }] : [];
+      if (selector === "ytd-continuation-item-renderer") return options.continuation ? [{ getBoundingClientRect: () => ({ height: 20 }) }] : [];
+      return [card];
+    }
+  };
+  const window = { __YT_UNFINISHED_ENABLE_TEST_HOOKS__: true, innerHeight: 800, scrollY: 0,
+    dispatchEvent() {}, addEventListener() {} };
+  const chrome = {
+    storage: { local: { async get(keys) {
+      return Object.fromEntries((Array.isArray(keys) ? keys : [keys]).map((key) => [key, storage[key]]));
+    } } },
+    runtime: {
+      onMessage: { addListener(value) { listener = value; } },
+      async sendMessage(message) {
+        if (message.type === "SCANNER_READY") return { ok: false };
+        if (message.type === "SCAN_FINISHED") { finished = message; return { ok: true }; }
+        if (message.type === "SCAN_STORE_REQUEST") {
+          writes.push(message.values);
+          Object.assign(storage, structuredClone(message.values));
+          if (message.values.scanState?.scanning) {
+            reportCount++;
+            if (options.stopOnReport === reportCount) {
+              listener({ type: "STOP_SCAN", sessionId: "test-session" }, {}, () => {});
+            }
+            if (options.resetOnReport === reportCount) {
+              storage.scanControl = null;
+              listener({ type: "RESET_SCANNER" }, {}, () => {});
+            }
+          }
+        }
+        return { ok: true };
+      }
+    }
+  };
+  class TestDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "scanner.js"), "utf8"), {
+    window, document, chrome, Date: TestDate, URL, Map, Set, Promise,
+    location: { origin: "https://www.youtube.com", pathname: "/feed/history" },
+    navigator: { onLine: !options.offline },
+    MutationObserver: class { observe() {} disconnect() {} },
+    Event: class {},
+    getComputedStyle: () => ({ getPropertyValue: () => "", transform: "none" }),
+    setTimeout(callback, ms) { return setImmediate(() => { now += ms; callback(); }); },
+    clearTimeout: clearImmediate
+  });
+  return { storage, writes, get finished() { return finished; }, get metadataReads() { return metadataReads; },
+    start() { listener({ type: "START_SCAN", sessionId: "test-session", mode: "fresh" }, {}, () => {}); },
+    collect: window.__YT_UNFINISHED_TEST_HOOKS__.collectVisible };
+}
+
+async function settleUntil(predicate) {
+  for (let i = 0; i < 1000; i++) {
+    if (predicate()) return;
+    await new Promise(setImmediate);
+  }
+  assert.fail("scanner did not settle within the bounded test run");
+}
+
+test("unchanged DOM cards are parsed once across repeated collection rounds", async () => {
+  const harness = scannerHarness();
+  await harness.collect();
+  await harness.collect();
+  await harness.collect();
+  assert.equal(harness.metadataReads, 1);
+});
+
+test("a perpetual loader away from the bottom terminates with partial results", async () => {
+  const harness = scannerHarness({ loading: true });
+  harness.start();
+  await settleUntil(() => harness.finished);
+  assert.equal(harness.finished.reason, "stalled");
+  assert.equal(harness.storage.scanState.scanning, false);
+  assert.equal(harness.storage.videos[0].progress, 25);
+  assert.ok(harness.metadataReads <= 2);
+  assert.deepEqual(harness.storage.scanRecoveryCheckpoint.candidateIds, ["abc"]);
+  assert.equal(harness.storage.scanRecoveryCheckpoint.candidates, undefined);
+});
+
+test("Stop works while waiting offline", async () => {
+  const harness = scannerHarness({ offline: true, stopOnReport: 1 });
+  harness.start();
+  await settleUntil(() => harness.finished);
+  assert.equal(harness.finished.reason, "stopped");
+  assert.equal(harness.storage.scanState.scanning, false);
+});
+
+test("a visible continuation without a spinner cannot trigger authoritative cleanup", async () => {
+  const harness = scannerHarness({ atBottom: true, continuation: true });
+  harness.storage.videos = [{ id: "older-unseen", progress: 35 }];
+  harness.start();
+  await settleUntil(() => harness.finished);
+  assert.equal(harness.finished.reason, "stalled");
+  assert.ok(harness.storage.videos.some(video => video.id === "older-unseen"));
+});
+
+test("reaching the bottom with no continuation completes the scan", async () => {
+  const harness = scannerHarness({ atBottom: true });
+  harness.storage.videos = [{ id: "deleted", progress: 35 }];
+  harness.start();
+  await settleUntil(() => harness.finished);
+  assert.equal(harness.finished.reason, "completed");
+  assert.equal(harness.storage.videos.length, 1);
+  assert.equal(harness.storage.videos[0].id, "abc");
+  assert.equal(harness.storage.scanRecoveryCheckpoint, null);
+});
+
+test("a scaled percentage bar uses the visible progress", () => {
+  const { progressFromCard } = loadHooks(() => ({ getPropertyValue: () => "", transform: "matrix(0.3, 0, 0, 1, 0, 0)" }));
+  const bar = progressNode({ width: "100%" });
+  assert.equal(progressFromCard({ querySelector: () => null, querySelectorAll: () => [bar] }), 30);
+});
+
+test("reset cancels the content loop without persisting another snapshot", async () => {
+  const harness = scannerHarness({ resetOnReport: 1 });
+  harness.start();
+  await settleUntil(() => harness.storage.scanControl === null);
+  const count = harness.writes.length;
+  for (let i = 0; i < 10; i++) await new Promise(setImmediate);
+  assert.equal(harness.writes.length, count);
+  assert.equal(harness.finished, undefined);
 });
 
 test("a completed full scan removes videos deleted from watch history", () => {

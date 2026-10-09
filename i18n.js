@@ -1,6 +1,8 @@
 (() => {
   const dictionaries = {
     en: {
+      forceStop: "Force stop",
+      reset: "Reset extension", resetConfirm: "Stop the scan and delete all saved videos, scan progress and settings? The History tab will reload. Your YouTube history is unchanged.", cancel: "Cancel", statusResetting: "Resetting…", resetFailed: "Reset failed. Please try again.", showMore: "Show more",
       language: "Language", popupHero: "Scan your YouTube history.", openDashboard: "Open dashboard →",
       ready: "Ready.", scan: "Scan", stop: "Stop", privacy: "Data stays in this browser.",
       statusOpening: "Opening YouTube History…", statusStarting: "Starting…",
@@ -26,6 +28,8 @@
       remaining: "About {percent}% remaining", remove: "Remove from dashboard"
     },
     vi: {
+      forceStop: "Buộc dừng",
+      reset: "Đặt lại extension", resetConfirm: "Dừng quét và xóa toàn bộ video đã lưu, tiến trình và cài đặt? Tab Lịch sử sẽ tải lại. Lịch sử YouTube của bạn vẫn được giữ nguyên.", cancel: "Hủy", statusResetting: "Đang đặt lại…", resetFailed: "Đặt lại thất bại. Hãy thử lại.", showMore: "Xem thêm",
       language: "Ngôn ngữ", popupHero: "Quét lịch sử YouTube của bạn.", openDashboard: "Mở dashboard →",
       ready: "Sẵn sàng.", scan: "Quét", stop: "Dừng", privacy: "Dữ liệu chỉ được lưu trong trình duyệt này.",
       statusOpening: "Đang mở Lịch sử YouTube…", statusStarting: "Đang bắt đầu…",
@@ -51,6 +55,8 @@
       remaining: "Còn khoảng {percent}%", remove: "Xóa khỏi dashboard"
     },
     es: {
+      forceStop: "Forzar detención",
+      reset: "Restablecer extensión", resetConfirm: "¿Detener el análisis y borrar vídeos, progreso y ajustes guardados? La pestaña se recargará. Tu historial de YouTube se conserva.", cancel: "Cancelar", statusResetting: "Restableciendo…", resetFailed: "No se pudo restablecer. Inténtalo de nuevo.", showMore: "Mostrar más",
       language: "Idioma", popupHero: "Analiza tu historial de YouTube.", openDashboard: "Abrir panel →",
       ready: "Listo.", scan: "Analizar", stop: "Detener", privacy: "Los datos permanecen en este navegador.",
       statusOpening: "Abriendo el historial de YouTube…", statusStarting: "Iniciando…",
@@ -74,6 +80,8 @@
       remaining: "Queda aproximadamente {percent}%", remove: "Quitar del panel"
     },
     ja: {
+      forceStop: "強制停止",
+      reset: "拡張機能をリセット", resetConfirm: "スキャンを停止し、保存した動画、進行状況、設定をすべて削除しますか？履歴タブは再読み込みされます。YouTube の履歴は保持されます。", cancel: "キャンセル", statusResetting: "リセット中…", resetFailed: "リセットに失敗しました。再試行してください。", showMore: "さらに表示",
       language: "言語", popupHero: "YouTube の履歴をスキャン。", openDashboard: "ダッシュボードを開く →",
       ready: "準備完了。", scan: "スキャン", stop: "停止", privacy: "データはこのブラウザ内に保存されます。",
       statusOpening: "YouTube の履歴を開いています…", statusStarting: "開始しています…",

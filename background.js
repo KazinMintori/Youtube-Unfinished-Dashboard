@@ -1,6 +1,13 @@
 const HISTORY_URL = "https://www.youtube.com/feed/history";
 const WATCHDOG_ALARM = "youtube-unfinished-watchdog";
-const STOP_HARD_TIMEOUT_MS = 20000;
+const STOP_HARD_TIMEOUT_MS = 5000;
+const STOP_ALARM = "youtube-unfinished-stop";
+let controlQueue = Promise.resolve();
+const serialized = (work) => {
+  const result = controlQueue.then(work);
+  controlQueue = result.catch(() => {});
+  return result;
+};
 
 async function getStored(...keys) {
   return chrome.storage.local.get(keys);
@@ -18,13 +25,16 @@ async function patchState(patch) {
 }
 
 async function sendToTab(tabId, message, timeoutMs = 2500) {
+  let timer;
   try {
     return await Promise.race([
       chrome.tabs.sendMessage(tabId, message).catch(() => null),
-      new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs))
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); })
     ]);
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -72,6 +82,7 @@ async function finishControl(reason, details = {}) {
   await commitLiveFallback().catch(() => {});
   await protectTab(control.tabId, control.previousAutoDiscardable !== false);
   await chrome.alarms.clear(WATCHDOG_ALARM);
+  await chrome.alarms.clear(STOP_ALARM);
   await chrome.storage.local.set({
     scanControl: { ...control, active: false, reason, finishedAt: new Date().toISOString() }
   });
@@ -106,7 +117,7 @@ async function startInTab(tab, mode = "fresh") {
       sessionId: control.sessionId,
       mode
     });
-    if (!response) await chrome.tabs.reload(tab.id);
+    if (!response?.ok) await chrome.tabs.reload(tab.id);
   }
   return { ok: true, mode };
 }
@@ -114,8 +125,9 @@ async function startInTab(tab, mode = "fresh") {
 async function beginScan() {
   const current = await getControl();
   if (current?.active) {
-    await sendToTab(current.tabId, { type: "SCAN_PULSE", sessionId: current.sessionId });
-    return { ok: true, alreadyRunning: true };
+    const response = await sendToTab(current.tabId, { type: "SCAN_PULSE", sessionId: current.sessionId });
+    if (response?.scanning !== false && response) return { ok: true, alreadyRunning: true };
+    await forceStop(current, "scannerUnavailable");
   }
 
   // A user-initiated scan is always a complete scan from the top. Dismissed IDs
@@ -141,35 +153,75 @@ async function beginScan() {
 
 async function stopScan() {
   const control = await getControl();
-  if (!control?.active) return { ok: true, alreadyStopped: true };
+  if (!control?.active) {
+    await patchState({ scanning: false, phase: "stopped" });
+    return { ok: true, alreadyStopped: true };
+  }
+  if (control.stopRequestedAt) {
+    await forceStop(control, "stopTimeout");
+    return { ok: true, forced: true };
+  }
   const stopRequestedAt = Date.now();
   await chrome.storage.local.set({
     scanControl: { ...control, stopRequestedAt }
   });
   await patchState({ scanning: true, phase: "stopping" });
+  await chrome.alarms.create(STOP_ALARM, { when: stopRequestedAt + STOP_HARD_TIMEOUT_MS });
 
   const response = await sendToTab(control.tabId, {
     type: "STOP_SCAN",
     sessionId: control.sessionId
   });
-  if (!response) {
-    await finishControl("stopped", { forcedStop: true, error: "scannerUnavailable" });
-    try { await chrome.tabs.reload(control.tabId); } catch {}
+  if (!response || response.scanning === false) {
+    await forceStop(control, "scannerUnavailable");
     return { ok: true, forced: true };
   }
 
-  setTimeout(async () => {
+  setTimeout(() => serialized(async () => {
     const latest = await getControl();
-    if (!latest?.active || latest.stopRequestedAt !== stopRequestedAt) return;
-    await finishControl("stopped", { forcedStop: true, error: "stopTimeout" });
-    try { await chrome.tabs.reload(latest.tabId); } catch {}
-  }, STOP_HARD_TIMEOUT_MS);
+    if (!latest?.active || latest.sessionId !== control.sessionId || latest.stopRequestedAt !== stopRequestedAt) return;
+    await forceStop(latest, "stopTimeout");
+  }).catch(() => {}), STOP_HARD_TIMEOUT_MS);
+  return { ok: true };
+}
+
+async function forceStop(control, error) {
+  // Revoke ownership first: a delayed content-script write must not revive the scan.
+  await chrome.storage.local.set({ scanControl: { ...control, active: false } });
+  await commitLiveFallback().catch(() => {});
+  await chrome.alarms.clear(WATCHDOG_ALARM);
+  await chrome.alarms.clear(STOP_ALARM);
+  await protectTab(control.tabId, control.previousAutoDiscardable !== false);
+  try { await chrome.tabs.reload(control.tabId); } catch {}
+  await patchState({ scanning: false, phase: "stopped", reason: "stopped", forcedStop: true, error });
+}
+
+async function resetExtension() {
+  const control = await getControl();
+  await chrome.storage.local.set({ scanControl: null });
+  await chrome.alarms.clear(WATCHDOG_ALARM);
+  await chrome.alarms.clear(STOP_ALARM);
+  if (control?.tabId) await protectTab(control.tabId, control.previousAutoDiscardable !== false);
+  const tabs = await chrome.tabs.query({ url: `${HISTORY_URL}*` });
+  await Promise.allSettled(tabs.map(async (tab) => {
+    await sendToTab(tab.id, { type: "RESET_SCANNER" }, 500);
+    await chrome.tabs.reload(tab.id);
+  }));
+  await chrome.storage.local.clear();
+  await chrome.storage.local.set({
+    videos: [], dismissedIds: [], settings: { minProgress: 1, maxProgress: 97, language: "en" },
+    scanControl: null, scanState: { scanning: false, phase: "reset", updatedAt: new Date().toISOString() }
+  });
   return { ok: true };
 }
 
 async function recoverPersistedScan() {
   const control = await getControl();
   if (!control?.active) return;
+  if (control.stopRequestedAt) {
+    await forceStop(control, "stopTimeout");
+    return;
+  }
   let tab;
   try { tab = await chrome.tabs.get(control.tabId); } catch {}
   if (!tab) {
@@ -196,11 +248,11 @@ async function recoverPersistedScan() {
       sessionId: recovered.sessionId,
       mode: recoveredMode
     });
-    if (!response) await chrome.tabs.reload(tab.id);
+    if (!response?.ok) await chrome.tabs.reload(tab.id);
   }
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
+chrome.runtime.onInstalled.addListener(() => serialized(async () => {
   const {
     videos,
     settings = {},
@@ -223,47 +275,64 @@ chrome.runtime.onInstalled.addListener(async () => {
     videos: Array.isArray(videos) ? videos : [],
     dismissedIds: Array.isArray(dismissedIds) ? dismissedIds : [],
     settings: {
-      minProgress: 1,
-      maxProgress: 97,
+      minProgress: settings.minProgress ?? 1,
+      maxProgress: settings.maxProgress ?? 97,
       language: settings.language || "en"
     },
     ...migration
   });
   if (scanAutoCheckpoint) await chrome.storage.local.remove("scanAutoCheckpoint");
   await recoverPersistedScan();
-});
+}).catch(console.error));
 
-chrome.runtime.onStartup.addListener(async () => {
+chrome.runtime.onStartup.addListener(() => serialized(async () => {
   await recoverPersistedScan();
-});
+}).catch(console.error));
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  (async () => {
+  serialized(async () => {
     if (message?.type === "START_SCAN_REQUEST") sendResponse(await beginScan());
     else if (message?.type === "STOP_SCAN_REQUEST") sendResponse(await stopScan());
+    else if (message?.type === "RESET_EXTENSION_REQUEST") sendResponse(await resetExtension());
+    else if (message?.type === "SCAN_STORE_REQUEST") {
+      const control = await getControl();
+      const allowed = new Set(["videos", "scanState", "scanLiveResults", "scanRecoveryCheckpoint", "scanCompletedMarker", "lastScanAt"]);
+      if (!control?.active || control.sessionId !== message.sessionId || sender.tab?.id !== control.tabId ||
+          !message.values || Object.keys(message.values).some((key) => !allowed.has(key))) {
+        sendResponse({ ok: false, cancelled: true });
+        return;
+      }
+      await chrome.storage.local.set(message.values);
+      sendResponse({ ok: true });
+    }
+    else if (message?.type === "SCANNER_READY") {
+      const control = await getControl();
+      sendResponse(control?.active && !control.stopRequestedAt && sender.tab?.id === control.tabId
+        ? { ok: true, sessionId: control.sessionId, mode: control.mode } : { ok: false });
+    }
     else if (message?.type === "OPEN_DASHBOARD") {
       await chrome.tabs.create({ url: chrome.runtime.getURL("dashboard.html") });
       sendResponse({ ok: true });
     } else if (message?.type === "SCAN_HEARTBEAT") {
       const control = await getControl();
-      if (control?.active && control.sessionId === message.sessionId) {
+      if (control?.active && control.sessionId === message.sessionId && sender.tab?.id === control.tabId) {
         await chrome.storage.local.set({
-          scanControl: { ...control, lastHeartbeatAt: Date.now(), recoveries: 0 }
+          scanControl: { ...control, lastHeartbeatAt: Date.now() }
         });
       }
       sendResponse({ ok: true });
     } else if (message?.type === "SCAN_FINISHED") {
       const control = await getControl();
-      if (control?.sessionId === message.sessionId) {
+      if (control?.sessionId === message.sessionId && sender.tab?.id === control.tabId) {
         await finishControl(message.reason || "completed", message.details || {});
       }
       sendResponse({ ok: true });
     }
-  })().catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
+  }).catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
   return true;
 });
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => serialized(async () => {
   const control = await getControl();
   if (!control?.active || control.tabId !== tabId) return;
   if (changeInfo.url && !changeInfo.url.startsWith(HISTORY_URL)) {
@@ -285,24 +354,29 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
       mode: control.mode
     });
   }
-});
+}).catch(console.error));
 
-chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+chrome.tabs.onActivated.addListener(({ tabId }) => serialized(async () => {
   const control = await getControl();
   if (control?.active && control.tabId === tabId) {
     await patchState({ scanning: true, phase: "recovering" });
     await sendToTab(tabId, { type: "WAKE_SCAN", sessionId: control.sessionId });
   }
-});
+}).catch(console.error));
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
+chrome.tabs.onRemoved.addListener((tabId) => serialized(async () => {
   const control = await getControl();
   if (control?.active && control.tabId === tabId) {
     await finishControl("tabClosed", { error: "historyTabClosed" });
   }
-});
+}).catch(console.error));
 
-chrome.alarms.onAlarm.addListener(async (alarm) => {
+chrome.alarms.onAlarm.addListener((alarm) => serialized(async () => {
+  if (alarm.name === STOP_ALARM) {
+    const control = await getControl();
+    if (control?.active && control.stopRequestedAt) await forceStop(control, "stopTimeout");
+    return;
+  }
   if (alarm.name !== WATCHDOG_ALARM) return;
   const control = await getControl();
   if (!control?.active) {
@@ -326,8 +400,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
       sessionId: control.sessionId
     });
     if (!response || Date.now() - control.stopRequestedAt > STOP_HARD_TIMEOUT_MS) {
-      await finishControl("stopped", { forcedStop: true, error: "stopTimeout" });
-      try { await chrome.tabs.reload(control.tabId); } catch {}
+      await forceStop(control, "stopTimeout");
     }
     return;
   }
@@ -338,13 +411,17 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
 
   const staleFor = Date.now() - Number(control.lastHeartbeatAt || 0);
-  if (tab.discarded || (staleFor > 90000 && !tab.active && control.recoveries < 3)) {
+  if (staleFor > 90000 && control.recoveries >= 3) {
+    await forceStop(control, "scannerUnavailable");
+    return;
+  }
+  if (tab.discarded || staleFor > 90000) {
     const recoveryMode = await chooseMode();
     await chrome.storage.local.set({
       scanControl: {
         ...control,
         mode: recoveryMode,
-        recoveries: control.recoveries + 1,
+        recoveries: (control.recoveries || 0) + 1,
         lastHeartbeatAt: Date.now()
       }
     });
@@ -352,5 +429,11 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await chrome.tabs.reload(control.tabId);
     return;
   }
-  await sendToTab(control.tabId, { type: "SCAN_PULSE", sessionId: control.sessionId });
-});
+  const response = await sendToTab(control.tabId, { type: "SCAN_PULSE", sessionId: control.sessionId });
+  if (response?.scanning === false && tab.status === "complete") {
+    const restarted = await sendToTab(control.tabId, {
+      type: "START_SCAN", sessionId: control.sessionId, mode: await chooseMode()
+    });
+    if (!restarted?.ok) await forceStop(control, "scannerUnavailable");
+  }
+}).catch(console.error));

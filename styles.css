@@ -32,6 +32,16 @@ button, input, select { font: inherit; }
 .popup .button { margin-top: 10px; }
 .status { margin: 18px 0 4px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: #c7c7ca; font-size: 13px; }
 .privacy { margin: 16px 0 0; color: #65656a; font-size: 11px; text-align: center; }
+.reset-row { display: flex; justify-content: flex-end; margin-top: 12px; }
+.reset-button { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); cursor: pointer; }
+.reset-button:hover { color: var(--text); border-color: #48484e; }
+.reset-button:disabled { opacity: .6; cursor: wait; }
+button:focus-visible, a:focus-visible, select:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
+dialog { max-width: calc(100% - 32px); padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); }
+dialog::backdrop { background: rgba(0,0,0,.75); }
+dialog h2 { font-size: 19px; margin: 0 0 12px; }
+dialog p { font-size: 14px; line-height: 1.5; color: #c7c7ca; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
 .text-link { display: inline-block; margin: 2px 0 4px; color: #b9b9bd; font-size: 13px; font-weight: 700; text-decoration: none; }
 .text-link:hover { color: var(--text); }
 .language-select { min-height: 38px; padding: 0 30px 0 10px; border-radius: 10px; font-size: 12px; }
@@ -45,6 +55,7 @@ button, input, select { font: inherit; }
 .search input { width: 100%; padding: 13px 0; border: 0; outline: 0; background: transparent; color: var(--text); }
 select { padding: 0 38px 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); }
 .video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(275px, 1fr)); gap: 28px 18px; }
+#showMore { display: block; margin: 28px auto 0; min-height: 44px; }
 .video-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); transition: transform .2s ease, border-color .2s ease; }
 .video-card:hover { transform: translateY(-3px); border-color: #44444a; }
 .thumb-link { position: relative; display: block; aspect-ratio: 16/9; overflow: hidden; background: #222; }

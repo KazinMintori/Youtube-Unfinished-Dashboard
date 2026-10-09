@@ -92,6 +92,12 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 
 ### Reliability & Architecture
 
+- **Reset / ↶**: A separate curved-arrow button below Scan/Stop opens a confirmation. Reset stops the scan, reloads History tabs, and deletes all extension data and preferences. YouTube Watch History is preserved.
+- **Responsive cancellation**: Stop remains available while saving. A second click forces cancellation. A persistent browser alarm backs up the short Stop timeout if the worker sleeps; Chrome may delay alarms.
+- **Bounded loading**: A scan saves partial results after 90 seconds without new video IDs, even if a loader is stuck or the page cannot reach the bottom. Scans also stop at 50,000 IDs; click Scan to start a fresh scan.
+- **Reduced work and storage**: Unchanged cards use a weak cache; card processing yields every 40 cards. Live updates run at most every 3 seconds and checkpoints every 10 seconds during normal scanning. Recovery stores IDs rather than another copy of all video metadata. Dashboard initially renders 60 cards, with a Show more button.
+- **Session ownership**: The background worker serializes scan writes and rejects stale sessions after Stop or Reset.
+
 - **Automatic Continuation**: Remembers scan checkpoints. Browser freeze, tab discard, browser restart, or wake from sleep are detected and recovered gracefully.
 - **Fresh Manual Scans**: Every click on **Scan** starts again from the top and clears temporary dismissals from the previous result set.
 - **Completed Video Cleanup**: As videos are rescanned, stale dashboard entries are removed and only videos that are still unfinished are added back.
@@ -124,7 +130,7 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 - **Tìm kiếm & Bộ lọc linh hoạt**:
   - Tìm kiếm nhanh theo tên video hoặc tên kênh.
   - Sắp xếp theo: *Mới tìm thấy*, *Sắp xem xong*, *Mới bắt đầu xem*, *Theo tiêu đề (A-Z)*.
-- **Khả năng tự hồi phục & lưu vị trí**: Tự động ghi nhớ vị trí đã quét. Nếu tắt trình duyệt hoặc bấm Dừng (Stop), lần quét sau sẽ tự động nối tiếp điểm dừng trước đó.
+- **Khả năng tự hồi phục & lưu vị trí**: Tự động ghi nhớ vị trí đã quét để phục hồi khi trình duyệt khởi động lại hoặc tab bị gián đoạn. Bấm Quét thủ công luôn bắt đầu lại từ đầu.
 - **Tự động dọn video đã xóa**: Sau khi quét đầy đủ Lịch sử xem, video không còn trong YouTube Watch History cũng sẽ được xóa khỏi Dashboard.
 - **Bảo mật tuyệt đối**: Dữ liệu lưu 100% trên máy của bạn (`chrome.storage.local`), không gửi bất kỳ dữ liệu nào ra máy chủ bên ngoài.
 
@@ -169,6 +175,8 @@ Hoặc bấm nút xanh **Code** trên GitHub -> chọn **Download ZIP**, sau đ�
 4. Bạn có thể bấm **Stop** bất cứ lúc nào để kết thúc lượt quét hiện tại. Lần bấm **Scan** tiếp theo sẽ quét đầy đủ lại từ đầu.
 5. Sau khi quét đầy đủ, các video đã xem xong sẽ tự động được loại khỏi Dashboard.
 6. Nếu video đã bị xóa khỏi Lịch sử xem YouTube, video đó cũng sẽ tự động được loại khỏi Dashboard sau lượt quét đầy đủ.
+7. Nút mũi tên cong **Đặt lại extension** nằm ở hàng riêng dưới Quét/Dừng. Sau khi xác nhận, tiện ích dừng quét, tải lại tab Lịch sử và xóa toàn bộ video, tiến trình, cài đặt của extension. Lịch sử YouTube không bị xóa.
+8. Khi đang dừng hoặc lưu mà bị kẹt, bấm **Buộc dừng** để ngắt. Nếu 90 giây không tìm thấy video mới, lượt quét sẽ kết thúc và giữ kết quả một phần. Dashboard hiển thị 60 thẻ mỗi đợt; bấm **Xem thêm** để xem tiếp.
 
 ---
 
@@ -180,6 +188,10 @@ Hoặc bấm nút xanh **Code** trên GitHub -> chọn **Download ZIP**, sau đ�
 ---
 
 ## Development & Packaging
+
+Run the dependency-free regression suite with `node --test tests/*.test.js`. It covers cancellation, reset, stale writes, offline Stop, perpetual loading, recovery, card caching and progress extraction. These mocks do not replace checking the extension against a signed-in YouTube account. YouTube's own History DOM still grows as it loads; these changes reduce extension work and duplicate data but do not virtualize YouTube's page.
+
+Optional UI smoke check: `node scripts/ui-smoke.cjs` (requires Puppeteer and its browser). This uses local fixtures, blocks remote requests, and checks reset/cancel plus pagination and searching across 2,000 videos.
 
 To create a clean release ZIP package locally, run:
 

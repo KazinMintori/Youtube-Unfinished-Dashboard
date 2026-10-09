@@ -3,6 +3,17 @@ const grid = document.querySelector("#grid");
 const empty = document.querySelector("#empty");
 const summary = document.querySelector("#summary");
 const template = document.querySelector("#cardTemplate");
+const showMore = document.querySelector("#showMore");
+let renderLimit = 60;
+let renderTimer;
+function scheduleRender() {
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(render, 150);
+}
+showMore.addEventListener("click", () => {
+  renderLimit += 60;
+  render();
+});
 
 function materialize() {
   const dismissed = new Set(state.dismissed);
@@ -47,7 +58,9 @@ function render() {
     })
     : t("noVideos");
 
-  for (const video of videos) {
+  showMore.classList.toggle("hidden", videos.length <= renderLimit);
+  const fragment = document.createDocumentFragment();
+  for (const video of videos.slice(0, renderLimit)) {
     const card = template.content.firstElementChild.cloneNode(true);
     card.querySelectorAll("a").forEach((link) => { link.href = video.url; });
     const title = video.title || t("unknownTitle");
@@ -82,8 +95,9 @@ function render() {
       });
       render();
     });
-    grid.append(card);
+    fragment.append(card);
   }
+  grid.append(fragment);
 }
 
 async function load() {
@@ -102,10 +116,12 @@ async function load() {
 
 document.querySelector("#search").addEventListener("input", (event) => {
   state.query = event.target.value;
-  render();
+  renderLimit = 60;
+  scheduleRender();
 });
 document.querySelector("#sort").addEventListener("change", (event) => {
   state.sort = event.target.value;
+  renderLimit = 60;
   render();
 });
 document.querySelector("[data-language-select]").addEventListener("change", async (event) => {
@@ -121,7 +137,7 @@ chrome.storage.onChanged.addListener((changes) => {
   if (changes.scanLiveResults) state.live = changes.scanLiveResults.newValue;
   if (changes.videos || changes.dismissedIds || changes.scanLiveResults) {
     materialize();
-    render();
+    scheduleRender();
   }
   if (changes.settings) AppI18n.init().then(render);
 });
