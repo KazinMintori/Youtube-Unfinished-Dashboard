@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "YouTube Unfinished Dashboard",
   "description": "Scan YouTube History and collect unfinished videos in a private local dashboard.",
-  "version": "2.2.0",
-  "permissions": ["storage", "tabs", "alarms"],
+  "version": "2.2.1",
+  "permissions": ["storage", "tabs", "alarms", "power"],
   "host_permissions": ["https://www.youtube.com/*"],
   "action": {
     "default_title": "Unfinished YouTube videos",

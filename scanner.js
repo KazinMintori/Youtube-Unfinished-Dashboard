@@ -43,6 +43,26 @@
   let publishedCount = 0;
   let progressDetected = false;
   let writeQueue = Promise.resolve();
+  let releaseScanLock = null;
+
+  function releaseProtection() {
+    releaseScanLock?.();
+    releaseScanLock = null;
+  }
+
+  function acquireProtection() {
+    releaseProtection();
+    if (!navigator.locks?.request) return;
+    const owner = sessionId;
+    // Hold only our own lock while doing requested work. Never block YouTube's
+    // locks, and never release this lock just because the user switches tabs.
+    try {
+      navigator.locks.request(`youtube-unfinished-scan:${owner}`, { ifAvailable: true }, async (lock) => {
+        if (!lock || !scanning || revoked || stopRequested || sessionId !== owner) return;
+        await new Promise((resolve) => { releaseScanLock = resolve; });
+      }).catch(() => {});
+    } catch {}
+  }
 
   class ScanCancelled extends Error {}
   async function assertOwner() {
@@ -60,7 +80,14 @@
     return result;
   }
 
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const sleep = async (ms) => {
+    if (document.hidden && sessionId) {
+      const response = await chrome.runtime.sendMessage({ type: "SCAN_WAIT_REQUEST", sessionId, delayMs: ms });
+      if (!response?.ok) throw new ScanCancelled();
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  };
 
   function videoInfoFromUrl(raw) {
     if (!raw) return null;
@@ -516,6 +543,7 @@
       },
       lastScanAt: new Date().toISOString()
     });
+    releaseProtection();
     finalizing = false;
     candidates.clear();
     seenIds.clear();
@@ -535,6 +563,7 @@
   }
 
   async function handleFatal(error) {
+    releaseProtection();
     if (error instanceof ScanCancelled || revoked) {
       scanning = false;
       finalizing = false;
@@ -602,6 +631,7 @@
     revoked = false;
     stopRequested = false;
     sessionId = newSessionId;
+    acquireProtection();
     mode = requestedMode || "fresh";
     candidates = new Map();
     seenIds = new Set();
@@ -724,6 +754,7 @@
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type === "RESET_SCANNER") {
+      releaseProtection();
       revoked = true;
       stopRequested = true;
       observer?.disconnect();
@@ -742,6 +773,7 @@
       startScan(message.sessionId, message.mode).catch(handleFatal);
       sendResponse({ ok: true });
     } else if (message?.type === "STOP_SCAN") {
+      releaseProtection();
       stopRequested = true;
       const root = document.scrollingElement || document.documentElement;
       root.scrollTo({ top: root.scrollTop, behavior: "auto" });
@@ -760,6 +792,8 @@
   chrome.runtime.sendMessage({ type: "SCANNER_READY" }).then((response) => {
     if (response?.ok) startScan(response.sessionId, response.mode).catch(handleFatal);
   }).catch(() => {});
+
+  window.addEventListener("pagehide", releaseProtection);
 
   if (window.__YT_UNFINISHED_ENABLE_TEST_HOOKS__) {
     window.__YT_UNFINISHED_TEST_HOOKS__ = { mergeResults, finalizeResults, compactVideo, progressFromCard, collectVisible };

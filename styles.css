@@ -31,10 +31,10 @@ button, input, select { font: inherit; }
 .popup h1 { margin: 28px 0 10px; max-width: 290px; font-size: 28px; line-height: 1.08; letter-spacing: -.04em; }
 .popup .button { margin-top: 10px; }
 .status { margin: 18px 0 4px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: #c7c7ca; font-size: 13px; }
-.privacy { margin: 16px 0 0; color: #65656a; font-size: 11px; text-align: center; }
-.reset-row { display: flex; justify-content: flex-end; margin-top: 12px; }
-.reset-button { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); cursor: pointer; }
-.reset-button:hover { color: var(--text); border-color: #48484e; }
+.popup-footer { position: relative; display: flex; align-items: center; justify-content: center; min-height: 44px; margin-top: 6px; padding-inline: 32px; }
+.privacy { margin: 0; color: var(--muted); font-size: 11px; text-align: center; }
+.reset-button { position: absolute; right: -8px; top: 0; display: grid; place-items: center; width: 32px; height: 44px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.reset-button:hover { color: var(--text); }
 .reset-button:disabled { opacity: .6; cursor: wait; }
 button:focus-visible, a:focus-visible, select:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
 dialog { max-width: calc(100% - 32px); padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); }

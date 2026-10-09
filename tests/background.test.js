@@ -11,6 +11,13 @@ function createHarness(initialStorage = {}, options = {}) {
   let messageListener;
   let alarmListener;
   let startupListener;
+  let updatedListener;
+  let activatedListener;
+  let removedListener;
+  const powerCalls = [];
+  const updates = [];
+  const badge = {};
+  const errors = [];
   const alarms = new Map();
   const reloads = [];
   const historyTab = {
@@ -22,6 +29,15 @@ function createHarness(initialStorage = {}, options = {}) {
   };
 
   const chrome = {
+    power: {
+      requestKeepAwake(level) { powerCalls.push(level); },
+      releaseKeepAwake() { powerCalls.push("release"); }
+    },
+    action: {
+      async setBadgeBackgroundColor(value) { badge.color = value.color; },
+      async setBadgeText(value) { badge.text = value.text; },
+      async setTitle(value) { badge.title = value.title; }
+    },
     storage: {
       local: {
         async get(keys) {
@@ -45,6 +61,7 @@ function createHarness(initialStorage = {}, options = {}) {
       async get() { return historyTab; },
       async reload(tabId) { reloads.push(tabId); },
       async update(tabId, values) {
+        updates.push({ tabId, ...values });
         Object.assign(historyTab, values);
         return historyTab;
       },
@@ -53,9 +70,9 @@ function createHarness(initialStorage = {}, options = {}) {
         if (options.tabResponse) return options.tabResponse(message);
         return { ok: true };
       },
-      onUpdated: { addListener() {} },
-      onActivated: { addListener() {} },
-      onRemoved: { addListener() {} }
+      onUpdated: { addListener(listener) { updatedListener = listener; } },
+      onActivated: { addListener(listener) { activatedListener = listener; } },
+      onRemoved: { addListener(listener) { removedListener = listener; } }
     },
     alarms: {
       async create(name, values) { alarms.set(name, values); },
@@ -78,7 +95,7 @@ function createHarness(initialStorage = {}, options = {}) {
     crypto: crypto.webcrypto,
     Date,
     Promise,
-    console,
+    console: { error(error) { errors.push(String(error)); } },
     setTimeout: options.setTimeout || setTimeout,
     clearTimeout
   });
@@ -93,7 +110,9 @@ function createHarness(initialStorage = {}, options = {}) {
     });
   }
 
-  return { send, sentMessages, storage, alarms, reloads, historyTab,
+  return { send, sentMessages, storage, alarms, reloads, historyTab, powerCalls, updates, badge, errors,
+    updated: (change) => updatedListener(7, change, historyTab),
+    activated: (tabId) => activatedListener({ tabId }), removed: () => removedListener(7),
     alarm: (name) => alarmListener({ name }), startup: () => startupListener() };
 }
 
@@ -212,4 +231,82 @@ test("clicking Scan during an active scan does not reset its progress", async ()
   assert.deepEqual(harness.storage.dismissedIds, ["hidden-during-this-scan"]);
   assert.deepEqual(harness.storage.scanRecoveryCheckpoint, checkpoint);
   assert.equal(harness.sentMessages.at(-1).message.type, "SCAN_PULSE");
+});
+
+test("active scan is marked, protected, and stays protected when switching away", async () => {
+  const harness = createHarness();
+  await harness.send({ type: "START_SCAN_REQUEST" });
+  assert.equal(harness.badge.text, "SCAN");
+  assert.equal(harness.powerCalls.at(-1), "system");
+  assert.equal(harness.historyTab.autoDiscardable, false);
+  await harness.activated(99);
+  assert.equal(harness.historyTab.autoDiscardable, false);
+  assert.equal(harness.storage.scanControl.active, true);
+  assert.ok(harness.updates.every(update => update.active !== true));
+  await harness.updated({ autoDiscardable: true });
+  assert.equal(harness.updates.at(-1).autoDiscardable, false);
+});
+
+test("idle worker starts with no scan mark or keep-awake request", async () => {
+  const harness = createHarness();
+  await harness.send({ type: "SCANNER_READY" });
+  assert.equal(harness.badge.text, "");
+  assert.equal(harness.powerCalls.at(-1), "release");
+  assert.deepEqual(harness.errors, []);
+});
+
+test("worker restart restores protection without restarting the content loop", async () => {
+  const harness = createHarness({ scanControl: activeControl() });
+  await harness.activated(99);
+  assert.equal(harness.badge.text, "SCAN");
+  assert.equal(harness.powerCalls.at(-1), "system");
+  assert.equal(harness.historyTab.autoDiscardable, false);
+  assert.ok(!harness.sentMessages.some(({ message }) => message.type === "START_SCAN"));
+});
+
+test("frozen scans recover from checkpoints without activating the tab", async () => {
+  const harness = createHarness({ scanControl: activeControl(), scanRecoveryCheckpoint: { seenIds: ["abc"] } });
+  await harness.updated({ frozen: true });
+  assert.equal(harness.storage.scanControl.mode, "continue");
+  assert.equal(harness.storage.scanControl.recoveries, 1);
+  assert.notEqual(harness.storage.scanControl.sessionId, "session");
+  assert.deepEqual(harness.reloads, [7]);
+  await harness.send({ type: "SCAN_FINISHED", sessionId: "session", reason: "completed" }, { tab: { id: 7 } });
+  assert.equal(harness.storage.scanControl.active, true);
+  assert.ok(harness.updates.every(update => update.active !== true));
+  harness.storage.scanControl.recoveries = 3;
+  await harness.updated({ frozen: true });
+  assert.equal(harness.storage.scanControl.active, false);
+  assert.equal(harness.badge.text, "");
+  assert.equal(harness.powerCalls.at(-1), "release");
+});
+
+for (const ending of ["completed", "reset", "closed", "navigation", "forcedStop"]) {
+  test(`protection is released after ${ending}`, async () => {
+    const harness = createHarness({}, { tabResponse: () => null });
+    await harness.send({ type: "START_SCAN_REQUEST" });
+    const sessionId = harness.storage.scanControl.sessionId;
+    if (ending === "completed") await harness.send({ type: "SCAN_FINISHED", sessionId, reason: "completed" }, { tab: { id: 7 } });
+    else if (ending === "reset") await harness.send({ type: "RESET_EXTENSION_REQUEST" });
+    else if (ending === "closed") await harness.removed();
+    else if (ending === "navigation") await harness.updated({ url: "https://www.youtube.com/watch?v=other" });
+    else await harness.send({ type: "STOP_SCAN_REQUEST" });
+    assert.equal(harness.badge.text, "");
+    assert.equal(harness.powerCalls.at(-1), "release");
+    assert.equal(harness.historyTab.autoDiscardable, true);
+  });
+}
+
+test("background pacing never blocks Stop and rejects a revoked session", async () => {
+  const timers = [];
+  const harness = createHarness({ scanControl: activeControl() }, {
+    setTimeout(callback) { timers.push(callback); return timers.length; }, tabResponse: () => null
+  });
+  const waiting = harness.send({ type: "SCAN_WAIT_REQUEST", sessionId: "session", delayMs: 2000 }, { tab: { id: 7 } });
+  await new Promise(setImmediate);
+  assert.equal(timers.length, 1);
+  await harness.send({ type: "STOP_SCAN_REQUEST" });
+  assert.equal(harness.storage.scanControl.active, false);
+  timers[0]();
+  assert.equal((await waiting).cancelled, true);
 });

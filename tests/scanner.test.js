@@ -82,6 +82,7 @@ function scannerHarness(options = {}) {
   let finished;
   let metadataReads = 0;
   let reportCount = 0;
+  const lockState = { held: false, released: false, requests: 0 };
   const storage = { scanControl: { active: true, sessionId: "test-session" }, videos: [] };
   const writes = [];
   const root = { scrollTop: 0, scrollHeight: options.atBottom ? 800 : 10000, scrollTo() {}, scrollBy() {} };
@@ -97,7 +98,7 @@ function scannerHarness(options = {}) {
     querySelector: (selector) => selector.startsWith("#video-title") ? link : null
   };
   const document = {
-    scrollingElement: root, documentElement: root, hidden: false, addEventListener() {},
+    scrollingElement: root, documentElement: root, hidden: Boolean(options.hidden), addEventListener() {},
     querySelector: (selector) => selector === "ytd-browse" ? null : card,
     querySelectorAll: (selector) => {
       if (selector.includes("spinner")) return options.loading ? [{ getBoundingClientRect: () => ({ height: 20 }) }] : [];
@@ -114,6 +115,11 @@ function scannerHarness(options = {}) {
     runtime: {
       onMessage: { addListener(value) { listener = value; } },
       async sendMessage(message) {
+        if (message.type === "SCAN_WAIT_REQUEST") {
+          now += message.delayMs;
+          await new Promise(setImmediate);
+          return { ok: Boolean(storage.scanControl?.active) };
+        }
         if (message.type === "SCANNER_READY") return { ok: false };
         if (message.type === "SCAN_FINISHED") { finished = message; return { ok: true }; }
         if (message.type === "SCAN_STORE_REQUEST") {
@@ -141,14 +147,26 @@ function scannerHarness(options = {}) {
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "scanner.js"), "utf8"), {
     window, document, chrome, Date: TestDate, URL, Map, Set, Promise,
     location: { origin: "https://www.youtube.com", pathname: "/feed/history" },
-    navigator: { onLine: !options.offline },
+    navigator: { onLine: !options.offline, locks: options.locks ? {
+      async request(name, config, callback) {
+        lockState.requests++;
+        assert.match(name, /^youtube-unfinished-scan:/);
+        assert.equal(config.ifAvailable, true);
+        lockState.held = true;
+        await callback({ name });
+        lockState.held = false;
+        lockState.released = true;
+      }
+    } : undefined },
     MutationObserver: class { observe() {} disconnect() {} },
     Event: class {},
     getComputedStyle: () => ({ getPropertyValue: () => "", transform: "none" }),
     setTimeout(callback, ms) { return setImmediate(() => { now += ms; callback(); }); },
     clearTimeout: clearImmediate
   });
-  return { storage, writes, get finished() { return finished; }, get metadataReads() { return metadataReads; },
+  return { storage, writes, lockState, get finished() { return finished; }, get metadataReads() { return metadataReads; },
+    hide() { document.hidden = true; },
+    stop() { listener({ type: "STOP_SCAN", sessionId: "test-session" }, {}, () => {}); },
     start() { listener({ type: "START_SCAN", sessionId: "test-session", mode: "fresh" }, {}, () => {}); },
     collect: window.__YT_UNFINISHED_TEST_HOOKS__.collectVisible };
 }
@@ -222,6 +240,36 @@ test("reset cancels the content loop without persisting another snapshot", async
   const count = harness.writes.length;
   for (let i = 0; i < 10; i++) await new Promise(setImmediate);
   assert.equal(harness.writes.length, count);
+  assert.equal(harness.finished, undefined);
+});
+
+test("switching tabs retains the scan lock and background scanning continues", async () => {
+  const harness = scannerHarness({ locks: true, atBottom: true });
+  harness.start();
+  await settleUntil(() => harness.lockState.held);
+  harness.hide();
+  assert.equal(harness.lockState.held, true);
+  await settleUntil(() => harness.finished);
+  assert.equal(harness.finished.reason, "completed");
+  await settleUntil(() => harness.lockState.released);
+  assert.equal(harness.lockState.held, false);
+});
+
+test("Stop releases the Web Lock while scanning offline in the background", async () => {
+  const harness = scannerHarness({ locks: true, hidden: true, offline: true });
+  harness.start();
+  await settleUntil(() => harness.lockState.held);
+  harness.stop();
+  await settleUntil(() => harness.finished);
+  assert.equal(harness.finished.reason, "stopped");
+  assert.equal(harness.lockState.released, true);
+});
+
+test("reset releases the scan lock without reviving background work", async () => {
+  const harness = scannerHarness({ locks: true, hidden: true, resetOnReport: 1 });
+  harness.start();
+  await settleUntil(() => harness.lockState.released);
+  assert.equal(harness.lockState.held, false);
   assert.equal(harness.finished, undefined);
 });
 

@@ -92,7 +92,7 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 
 ### Reliability & Architecture
 
-- **Reset / ↶**: A separate curved-arrow button below Scan/Stop opens a confirmation. Reset stops the scan, reloads History tabs, and deletes all extension data and preferences. YouTube Watch History is preserved.
+- **Reset / ↶**: A small curved-arrow icon beside the privacy text in the popup footer opens a confirmation. It has no surrounding card, background or border. Reset stops the scan, reloads History tabs, and deletes all extension data and preferences. YouTube Watch History is preserved.
 - **Responsive cancellation**: Stop remains available while saving. A second click forces cancellation. A persistent browser alarm backs up the short Stop timeout if the worker sleeps; Chrome may delay alarms.
 - **Bounded loading**: A scan saves partial results after 90 seconds without new video IDs, even if a loader is stuck or the page cannot reach the bottom. Scans also stop at 50,000 IDs; click Scan to start a fresh scan.
 - **Reduced work and storage**: Unchanged cards use a weak cache; card processing yields every 40 cards. Live updates run at most every 3 seconds and checkpoints every 10 seconds during normal scanning. Recovery stores IDs rather than another copy of all video metadata. Dashboard initially renders 60 cards, with a Show more button.
@@ -101,7 +101,8 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 - **Automatic Continuation**: Remembers scan checkpoints. Browser freeze, tab discard, browser restart, or wake from sleep are detected and recovered gracefully.
 - **Fresh Manual Scans**: Every click on **Scan** starts again from the top and clears temporary dismissals from the previous result set.
 - **Completed Video Cleanup**: As videos are rescanned, stale dashboard entries are removed and only videos that are still unfinished are added back.
-- **Background Tab Protection**: Prevents Chrome from discarding the scanning tab while an active scan is running.
+- **Background Scan Protection**: Active scans display a `SCAN` toolbar badge, set `autoDiscardable=false`, and hold a dedicated Web Lock where supported to reduce automatic tab freezing. Hidden-page delays use background worker timers to avoid intensive page timer throttling. Protection is restored after worker restart or switching tabs. If Chrome still freezes the tab, the watchdog reloads it and continues from a checkpoint, with bounded retries and no focus stealing.
+- **Temporary Keep Awake**: The `power` permission keeps the system awake only during an active scan while allowing the display to turn off. Stop, completion, reset, closing the History tab or navigating away releases the request and clears the badge. Manual sleep, browser shutdown, crashes and browser policies can still interrupt scanning.
 - **Atomic Storage Commits**: Updates local storage efficiently without redundant I/O cycles.
 - **Completed Marker**: Deletes heavy intermediate recovery snapshots upon reaching the bottom of history, maintaining high performance and minimal memory footprint.
 
@@ -114,7 +115,8 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 - **Permissions Explained**:
   - `storage`: Saves your unfinished video list and preferences locally in `chrome.storage.local`.
   - `tabs`: Navigates to YouTube Watch History and manages the dashboard tab.
-  - `alarms`: Keeps the background service worker alive during long scans.
+  - `alarms`: Wakes the background watchdog to check progress and recover stalled scans.
+  - `power`: Temporarily prevents idle system sleep during a scan; released when the scan ends. The screen may still turn off.
   - `host_permissions` (`https://www.youtube.com/*`): Required exclusively to read your watch history page in the active tab.
 
 ---
@@ -175,8 +177,9 @@ Hoặc bấm nút xanh **Code** trên GitHub -> chọn **Download ZIP**, sau đ�
 4. Bạn có thể bấm **Stop** bất cứ lúc nào để kết thúc lượt quét hiện tại. Lần bấm **Scan** tiếp theo sẽ quét đầy đủ lại từ đầu.
 5. Sau khi quét đầy đủ, các video đã xem xong sẽ tự động được loại khỏi Dashboard.
 6. Nếu video đã bị xóa khỏi Lịch sử xem YouTube, video đó cũng sẽ tự động được loại khỏi Dashboard sau lượt quét đầy đủ.
-7. Nút mũi tên cong **Đặt lại extension** nằm ở hàng riêng dưới Quét/Dừng. Sau khi xác nhận, tiện ích dừng quét, tải lại tab Lịch sử và xóa toàn bộ video, tiến trình, cài đặt của extension. Lịch sử YouTube không bị xóa.
+7. Nút mũi tên cong **Đặt lại extension** nằm cạnh dòng riêng tư ở chân popup, chỉ có biểu tượng, không nền hoặc viền bao quanh. Sau khi xác nhận, tiện ích dừng quét, tải lại tab Lịch sử và xóa toàn bộ video, tiến trình, cài đặt của extension. Lịch sử YouTube không bị xóa.
 8. Khi đang dừng hoặc lưu mà bị kẹt, bấm **Buộc dừng** để ngắt. Nếu 90 giây không tìm thấy video mới, lượt quét sẽ kết thúc và giữ kết quả một phần. Dashboard hiển thị 60 thẻ mỗi đợt; bấm **Xem thêm** để xem tiếp.
+9. Khi quét, biểu tượng extension có nhãn **SCAN**. Tab Lịch sử được đánh dấu không tự giải phóng bộ nhớ, giữ Web Lock khi được hỗ trợ và dùng bộ hẹn giờ nền khi chuyển tab. Quyền `power` giữ máy hoạt động trong lượt quét, vẫn cho phép tắt màn hình; sẽ tự nhả khi dừng/kết thúc. Nếu tab vẫn bị đóng băng, tiện ích tự tải lại để tiếp tục từ checkpoint mà không giành focus. Chủ động cho máy ngủ hoặc đóng trình duyệt vẫn có thể gián đoạn lượt quét.
 
 ---
 

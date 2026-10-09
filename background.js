@@ -2,6 +2,7 @@ const HISTORY_URL = "https://www.youtube.com/feed/history";
 const WATCHDOG_ALARM = "youtube-unfinished-watchdog";
 const STOP_HARD_TIMEOUT_MS = 5000;
 const STOP_ALARM = "youtube-unfinished-stop";
+let runningIndicator = null;
 let controlQueue = Promise.resolve();
 const serialized = (work) => {
   const result = controlQueue.then(work);
@@ -42,6 +43,37 @@ async function protectTab(tabId, autoDiscardable) {
   try { await chrome.tabs.update(tabId, { autoDiscardable }); } catch {}
 }
 
+async function markRunning(active) {
+  if (runningIndicator === active) return;
+  // "system" allows the screen to turn off while the requested scan continues.
+  try {
+    if (active) chrome.power.requestKeepAwake("system");
+    else chrome.power.releaseKeepAwake();
+  } catch {}
+  try {
+    await chrome.action.setBadgeBackgroundColor({ color: "#d91818" });
+    await chrome.action.setBadgeText({ text: active ? "SCAN" : "" });
+    await chrome.action.setTitle({ title: active ? "Unfinished: scanning in background" : "Unfinished YouTube videos" });
+  } catch {}
+  runningIndicator = active;
+}
+
+async function recoverTab(control) {
+  if ((control.recoveries || 0) >= 3) {
+    await forceStop(control, "scannerUnavailable");
+    return;
+  }
+  const mode = await chooseMode();
+  await chrome.storage.local.set({ scanControl: {
+    ...control, sessionId: crypto.randomUUID(), mode,
+    recoveries: (control.recoveries || 0) + 1, lastHeartbeatAt: Date.now()
+  } });
+  await markRunning(true);
+  await protectTab(control.tabId, false);
+  await patchState({ phase: "recovering" });
+  await chrome.tabs.reload(control.tabId);
+}
+
 async function commitLiveFallback() {
   const {
     scanLiveResults,
@@ -79,6 +111,7 @@ async function chooseMode() {
 async function finishControl(reason, details = {}) {
   const control = await getControl();
   if (!control?.active) return;
+  await markRunning(false);
   await commitLiveFallback().catch(() => {});
   await protectTab(control.tabId, control.previousAutoDiscardable !== false);
   await chrome.alarms.clear(WATCHDOG_ALARM);
@@ -109,6 +142,7 @@ async function startInTab(tab, mode = "fresh") {
     progressReadFailed: false
   });
   await protectTab(tab.id, false);
+  await markRunning(true);
   await chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: 0.5 });
 
   if (tab.status === "complete") {
@@ -154,6 +188,7 @@ async function beginScan() {
 async function stopScan() {
   const control = await getControl();
   if (!control?.active) {
+    await markRunning(false);
     await patchState({ scanning: false, phase: "stopped" });
     return { ok: true, alreadyStopped: true };
   }
@@ -188,6 +223,7 @@ async function stopScan() {
 async function forceStop(control, error) {
   // Revoke ownership first: a delayed content-script write must not revive the scan.
   await chrome.storage.local.set({ scanControl: { ...control, active: false } });
+  await markRunning(false);
   await commitLiveFallback().catch(() => {});
   await chrome.alarms.clear(WATCHDOG_ALARM);
   await chrome.alarms.clear(STOP_ALARM);
@@ -199,6 +235,7 @@ async function forceStop(control, error) {
 async function resetExtension() {
   const control = await getControl();
   await chrome.storage.local.set({ scanControl: null });
+  await markRunning(false);
   await chrome.alarms.clear(WATCHDOG_ALARM);
   await chrome.alarms.clear(STOP_ALARM);
   if (control?.tabId) await protectTab(control.tabId, control.previousAutoDiscardable !== false);
@@ -241,6 +278,7 @@ async function recoverPersistedScan() {
   };
   await chrome.storage.local.set({ scanControl: recovered });
   await protectTab(tab.id, false);
+  await markRunning(true);
   await chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: 0.5 });
   if (tab.status === "complete") {
     const response = await sendToTab(tab.id, {
@@ -290,6 +328,23 @@ chrome.runtime.onStartup.addListener(() => serialized(async () => {
 }).catch(console.error));
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "SCAN_WAIT_REQUEST") {
+    // Background timers aren't subject to the History page's hidden-tab timer
+    // throttling. Don't put waits on the mutation queue: Stop must stay free.
+    const owner = async () => {
+      const control = await getControl();
+      return control?.active && control.sessionId === message.sessionId && sender.tab?.id === control.tabId;
+    };
+    owner().then((valid) => {
+      if (!valid) { sendResponse({ ok: false, cancelled: true }); return; }
+      const delay = Math.max(0, Math.min(2000, Number(message.delayMs) || 0));
+      setTimeout(() => {
+        owner().then((valid) => sendResponse(valid ? { ok: true } : { ok: false, cancelled: true }))
+          .catch(() => sendResponse({ ok: false, cancelled: true }));
+      }, delay);
+    }).catch(() => sendResponse({ ok: false, cancelled: true }));
+    return true;
+  }
   serialized(async () => {
     if (message?.type === "START_SCAN_REQUEST") sendResponse(await beginScan());
     else if (message?.type === "STOP_SCAN_REQUEST") sendResponse(await stopScan());
@@ -340,7 +395,15 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => serialized(async (
     return;
   }
   if (changeInfo.frozen === true) {
-    await patchState({ scanning: true, phase: "pausedByBrowser" });
+    if (control.stopRequestedAt) await forceStop(control, "stopTimeout");
+    else await recoverTab(control);
+    return;
+  }
+  if (control.stopRequestedAt) {
+    return;
+  }
+  if (changeInfo.autoDiscardable === true) {
+    await protectTab(tabId, false);
     return;
   }
   if (changeInfo.frozen === false && tab.url?.startsWith(HISTORY_URL)) {
@@ -358,6 +421,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => serialized(async (
 
 chrome.tabs.onActivated.addListener(({ tabId }) => serialized(async () => {
   const control = await getControl();
+  if (control?.active) {
+    await markRunning(true);
+    await protectTab(control.tabId, false);
+  }
   if (control?.active && control.tabId === tabId) {
     await patchState({ scanning: true, phase: "recovering" });
     await sendToTab(tabId, { type: "WAKE_SCAN", sessionId: control.sessionId });
@@ -380,6 +447,7 @@ chrome.alarms.onAlarm.addListener((alarm) => serialized(async () => {
   if (alarm.name !== WATCHDOG_ALARM) return;
   const control = await getControl();
   if (!control?.active) {
+    await markRunning(false);
     await chrome.alarms.clear(WATCHDOG_ALARM);
     return;
   }
@@ -406,9 +474,11 @@ chrome.alarms.onAlarm.addListener((alarm) => serialized(async () => {
   }
 
   if (tab.frozen) {
-    await patchState({ scanning: true, phase: "pausedByBrowser" });
+    await recoverTab(control);
     return;
   }
+  await markRunning(true);
+  if (tab.autoDiscardable !== false) await protectTab(control.tabId, false);
 
   const staleFor = Date.now() - Number(control.lastHeartbeatAt || 0);
   if (staleFor > 90000 && control.recoveries >= 3) {
@@ -416,17 +486,7 @@ chrome.alarms.onAlarm.addListener((alarm) => serialized(async () => {
     return;
   }
   if (tab.discarded || staleFor > 90000) {
-    const recoveryMode = await chooseMode();
-    await chrome.storage.local.set({
-      scanControl: {
-        ...control,
-        mode: recoveryMode,
-        recoveries: (control.recoveries || 0) + 1,
-        lastHeartbeatAt: Date.now()
-      }
-    });
-    await patchState({ phase: "recovering" });
-    await chrome.tabs.reload(control.tabId);
+    await recoverTab(control);
     return;
   }
   const response = await sendToTab(control.tabId, { type: "SCAN_PULSE", sessionId: control.sessionId });
@@ -437,3 +497,18 @@ chrome.alarms.onAlarm.addListener((alarm) => serialized(async () => {
     if (!restarted?.ok) await forceStop(control, "scannerUnavailable");
   }
 }).catch(console.error));
+
+// An MV3 worker can restart without onStartup firing. Restore the active mark
+// and tab protection from durable state without starting a second scan loop.
+serialized(async () => {
+  const control = await getControl();
+  if (control?.active && control.stopRequestedAt) {
+    await forceStop(control, "stopTimeout");
+    return;
+  }
+  await markRunning(Boolean(control?.active));
+  if (control?.active) {
+    await protectTab(control.tabId, false);
+    await chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: 0.5 });
+  }
+}).catch(console.error);

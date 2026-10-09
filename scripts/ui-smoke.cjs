@@ -46,10 +46,14 @@ const assert = require('node:assert/strict');
     const layout = await page.evaluate(() => {
       const stop = document.querySelector('#stop').getBoundingClientRect();
       const reset = document.querySelector('#reset').getBoundingClientRect();
+      const privacy = document.querySelector('.privacy').getBoundingClientRect();
+      const style = getComputedStyle(document.querySelector('#reset'));
       return { below: reset.top >= stop.bottom, inside: reset.right <= 360,
-        overflow: document.documentElement.scrollWidth > 360 };
+        overflow: document.documentElement.scrollWidth > 360,
+        footerAligned: privacy.top >= reset.top && privacy.bottom <= reset.bottom,
+        noCard: style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.borderTopWidth === '0px' };
     });
-    assert.deepEqual(layout, { below: true, inside: true, overflow: false });
+    assert.deepEqual(layout, { below: true, inside: true, overflow: false, footerAligned: true, noCard: true });
     if (process.env.UI_SCREENSHOT) await page.screenshot({ path: process.env.UI_SCREENSHOT });
     await page.click('#reset');
     assert.equal(await page.$eval('#resetDialog', el => el.open), true);
@@ -69,6 +73,6 @@ const assert = require('node:assert/strict');
     await page.waitForFunction(() => document.querySelectorAll('.video-card').length === 1);
     assert.equal(await page.$eval('.video-title', el => el.textContent), 'Video 1999');
     assert.deepEqual(errors, []);
-    console.log('UI smoke passed: Vietnamese popup, separate reset row, cancel/reset, 2,000-video pagination and full-library search.');
+    console.log('UI smoke passed: compact unframed footer reset, cancel/reset, 2,000-video pagination and full-library search.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
