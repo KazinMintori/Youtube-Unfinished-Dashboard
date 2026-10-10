@@ -9,8 +9,9 @@
     "yt-lockup-view-model",
     "ytd-compact-video-renderer"
   ].join(",");
-  const CHECKPOINT_INTERVAL_MS = 10000;
-  const LIVE_INTERVAL_MS = 3000;
+  // Restore the original scan cadence while retaining cancellation/protection.
+  const CHECKPOINT_INTERVAL_MS = 4000;
+  const LIVE_INTERVAL_MS = 1500;
   const MAX_SEEN_IDS = 50000;
   const ANCHOR_COUNT = 30;
 
@@ -231,12 +232,15 @@
   async function collectVisible() {
     let added = 0;
     const visibleIds = [];
-    let batch = 0;
+    let sliceStartedAt = Date.now();
     const history = document.querySelector("ytd-browse") || document;
     for (const card of history.querySelectorAll(CARD_SELECTOR)) {
       if (revoked) throw new ScanCancelled();
-      if (++batch % 40 === 0) {
+      // Cached cards need no DOM work. Yield only when actual processing has
+      // occupied the main thread, not after every 40 historical cards.
+      if (Date.now() - sliceStartedAt >= 12) {
         await sleep(0);
+        sliceStartedAt = Date.now();
         if (stopRequested) break;
       }
       // Rich item wrappers contain the actual card; reading both is redundant.
@@ -393,8 +397,9 @@
     while (!stopRequested && mutationEpoch === epoch && Date.now() - started < timeoutMs) {
       await sleep(document.hidden ? 500 : 200);
     }
-    // A thumbnail mutation is not proof that the next history page has loaded.
-    if (!stopRequested) await sleep(Math.max(200, 1000 - (Date.now() - started)));
+    // Original cadence: collect soon after a mutation, without a one-second
+    // floor. Loading/continuation checks still prevent premature completion.
+    if (!stopRequested) await sleep(200);
   }
 
   async function pushScroll(recovery = false) {
@@ -796,6 +801,6 @@
   window.addEventListener("pagehide", releaseProtection);
 
   if (window.__YT_UNFINISHED_ENABLE_TEST_HOOKS__) {
-    window.__YT_UNFINISHED_TEST_HOOKS__ = { mergeResults, finalizeResults, compactVideo, progressFromCard, collectVisible };
+    window.__YT_UNFINISHED_TEST_HOOKS__ = { mergeResults, finalizeResults, compactVideo, progressFromCard, collectVisible, waitForMutation };
   }
 })();

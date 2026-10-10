@@ -95,7 +95,8 @@ Then follow steps 4-8 above to **Load unpacked** pointing directly to the projec
 - **Reset / ↶**: A small curved-arrow icon beside the privacy text in the popup footer opens a confirmation. It has no surrounding card, background or border. Reset stops the scan, reloads History tabs, and deletes all extension data and preferences. YouTube Watch History is preserved.
 - **Responsive cancellation**: Stop remains available while saving. A second click forces cancellation. A persistent browser alarm backs up the short Stop timeout if the worker sleeps; Chrome may delay alarms.
 - **Bounded loading**: A scan saves partial results after 90 seconds without new video IDs, even if a loader is stuck or the page cannot reach the bottom. Scans also stop at 50,000 IDs; click Scan to start a fresh scan.
-- **Reduced work and storage**: Unchanged cards use a weak cache; card processing yields every 40 cards. Live updates run at most every 3 seconds and checkpoints every 10 seconds during normal scanning. Recovery stores IDs rather than another copy of all video metadata. Dashboard initially renders 60 cards, with a Show more button.
+- **Original scan cadence**: After a DOM mutation, collect after the original 200 ms settling delay instead of enforcing a one-second minimum. Live updates use the original 1.5-second interval and checkpoints the original 4-second interval. Loading/continuation checks, bounded stall handling and Stop protections remain active.
+- **Reduced work and storage**: Unchanged cards use a weak cache; card processing yields only after 12 ms of main-thread work, instead of inserting a delay for every 40 cached cards. Recovery stores IDs rather than another copy of all video metadata. Dashboard initially renders 60 cards, with a Show more button.
 - **Session ownership**: The background worker serializes scan writes and rejects stale sessions after Stop or Reset.
 
 - **Automatic Continuation**: Remembers scan checkpoints. Browser freeze, tab discard, browser restart, or wake from sleep are detected and recovered gracefully.
@@ -180,6 +181,7 @@ Hoặc bấm nút xanh **Code** trên GitHub -> chọn **Download ZIP**, sau đ�
 7. Nút mũi tên cong **Đặt lại extension** nằm cạnh dòng riêng tư ở chân popup, chỉ có biểu tượng, không nền hoặc viền bao quanh. Sau khi xác nhận, tiện ích dừng quét, tải lại tab Lịch sử và xóa toàn bộ video, tiến trình, cài đặt của extension. Lịch sử YouTube không bị xóa.
 8. Khi đang dừng hoặc lưu mà bị kẹt, bấm **Buộc dừng** để ngắt. Nếu 90 giây không tìm thấy video mới, lượt quét sẽ kết thúc và giữ kết quả một phần. Dashboard hiển thị 60 thẻ mỗi đợt; bấm **Xem thêm** để xem tiếp.
 9. Khi quét, biểu tượng extension có nhãn **SCAN**. Tab Lịch sử được đánh dấu không tự giải phóng bộ nhớ, giữ Web Lock khi được hỗ trợ và dùng bộ hẹn giờ nền khi chuyển tab. Quyền `power` giữ máy hoạt động trong lượt quét, vẫn cho phép tắt màn hình; sẽ tự nhả khi dừng/kết thúc. Nếu tab vẫn bị đóng băng, tiện ích tự tải lại để tiếp tục từ checkpoint mà không giành focus. Chủ động cho máy ngủ hoặc đóng trình duyệt vẫn có thể gián đoạn lượt quét.
+10. Bản 2.2.2 khôi phục nhịp dò của bản cũ: chờ ổn định 200 ms sau thay đổi DOM, cập nhật kết quả mỗi 1,5 giây và checkpoint mỗi 4 giây. Bỏ giới hạn chờ ít nhất 1 giây và các lần nghỉ sau mỗi 40 thẻ đã đọc. Reset, Buộc dừng, bảo vệ quét nền và kiểm tra tải còn được giữ nguyên.
 
 ---
 
@@ -195,6 +197,8 @@ Hoặc bấm nút xanh **Code** trên GitHub -> chọn **Download ZIP**, sau đ�
 Run the dependency-free regression suite with `node --test tests/*.test.js`. It covers cancellation, reset, stale writes, offline Stop, perpetual loading, recovery, card caching and progress extraction. These mocks do not replace checking the extension against a signed-in YouTube account. YouTube's own History DOM still grows as it loads; these changes reduce extension work and duplicate data but do not virtualize YouTube's page.
 
 Optional UI smoke check: `node scripts/ui-smoke.cjs` (requires Puppeteer and its browser). This uses local fixtures, blocks remote requests, and checks reset/cancel plus pagination and searching across 2,000 videos.
+
+Optional scanner comparison: `node scripts/scanner-benchmark.cjs` (requires Puppeteer, its browser and Git tags `v2.1.4`/`v2.2.1`). It compares the original scanner, 2.2.1 and the working tree on a local 5,000-card fixture, measuring repeated collection and five post-mutation settling waits. It does not measure YouTube network speed or real-account scan duration.
 
 To create a clean release ZIP package locally, run:
 
