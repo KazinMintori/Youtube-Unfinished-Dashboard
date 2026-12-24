@@ -1,163 +1,367 @@
-const state = { persisted: [], dismissed: [], live: null, videos: [], query: "", sort: "recent" };
-const grid = document.querySelector("#grid");
-const empty = document.querySelector("#empty");
-const summary = document.querySelector("#summary");
-const template = document.querySelector("#cardTemplate");
-const showMore = document.querySelector("#showMore");
-const restoreBackup = document.querySelector("#restoreBackup");
-const backupFile = document.querySelector("#backupFile");
-const restoreStatus = document.querySelector("#restoreStatus");
-let renderLimit = 60;
-let renderTimer;
-function scheduleRender() {
-  clearTimeout(renderTimer);
-  renderTimer = setTimeout(render, 150);
-}
-showMore.addEventListener("click", () => {
-  renderLimit += 60;
-  render();
-});
-restoreBackup.addEventListener("click", () => backupFile.click());
-backupFile.addEventListener("change", async () => {
-  const [file] = backupFile.files;
-  if (!file) return;
-  restoreBackup.disabled = true;
-  try {
-    if (file.size > 20 * 1024 * 1024) throw new Error("backupTooLarge");
-    const backup = JSON.parse(await file.text());
-    const result = await chrome.runtime.sendMessage({ type: "RESTORE_VIDEOS_REQUEST", backup });
-    if (result?.error === "scanActive") restoreStatus.textContent = AppI18n.t("restoreBusy");
-    else if (!result?.ok) throw new Error("restoreFailed");
-    else restoreStatus.textContent = AppI18n.t("restoreDone", { count: result.restored });
-  } catch {
-    restoreStatus.textContent = AppI18n.t("restoreFailed");
-  } finally {
-    restoreBackup.disabled = false;
-    backupFile.value = "";
-  }
-});
+import { formatAgo, formatDuration, language, t, useLanguage } from "./i18n.js";
+import { fromArray, group } from "./library.js";
 
-function materialize() {
-  const dismissed = new Set(state.dismissed);
-  const merged = new Map(
-    state.persisted.filter((video) => !dismissed.has(video.id)).map((video) => [video.id, video])
-  );
-  if (state.live?.active && Array.isArray(state.live.candidates)) {
-    for (const video of state.live.candidates) {
-      if (video.progress >= 1 && video.progress <= 97 && !dismissed.has(video.id)) {
-        merged.set(video.id, video);
-      }
-    }
-  }
-  state.videos = Array.from(merged.values());
+const $ = (selector) => document.querySelector(selector);
+const GROUPS = ["all", "started", "middle", "ending", "members", "missing", "removed"];
+const PAGE = 60;
+
+let videos = [];
+let completeScan = 0;
+let lastScan = null;
+let scan = { running: false };
+let shown = "all";
+let query = "";
+let sort = "recent";
+let limit = PAGE;
+let pending = 0;
+let undo = null;
+const busy = new Set(); // Videos being marked as watched.
+let toastTimer;
+const cards = new Map();
+
+const send = (message) => chrome.runtime.sendMessage(message).catch(() => ({ ok: false }));
+const isActive = (entry) => !["missing", "removed"].includes(entry.group);
+const isShown = (entry, name) => name === "all" ? isActive(entry)
+  : name === "members" ? isActive(entry) && entry.membersOnly === true : entry.group === name;
+const timeLeft = (entry) => Math.max(0, entry.duration - entry.resumeAt);
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+const orders = {
+  recent: (a, b) => b.watchedAt - a.watchedAt,
+  shortest: (a, b) => (timeLeft(a) || Infinity) - (timeLeft(b) || Infinity),
+  furthest: (a, b) => b.progress - a.progress,
+  title: (a, b) => a.title.localeCompare(b.title, language)
+};
+
+function createCard(id) {
+  const card = $("#card").content.firstElementChild.cloneNode(true);
+  card.querySelector(".finish").addEventListener("click", () => finish(id));
+  card.querySelector(".remove").addEventListener("click", () => changeOne(id));
+  // Small 16:9 image first; the larger one only for dense screens.
+  const image = card.querySelector("img");
+  image.src = `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
+  image.srcset = `${image.src} 1x, https://i.ytimg.com/vi/${id}/hqdefault.jpg 1.5x`;
+  return card;
 }
 
-function visibleVideos() {
-  const locale = AppI18n.language || "en";
-  const query = state.query.trim().toLocaleLowerCase(locale);
-  const list = state.videos.filter((video) =>
-    !query || `${video.title || ""} ${video.channel || ""}`.toLocaleLowerCase(locale).includes(query)
-  );
-  const sorters = {
-    recent: (a, b) => (b.discoveredAt || "").localeCompare(a.discoveredAt || ""),
-    "progress-desc": (a, b) => b.progress - a.progress,
-    "progress-asc": (a, b) => a.progress - b.progress,
-    title: (a, b) => (a.title || "").localeCompare(b.title || "", locale)
-  };
-  return list.sort(sorters[state.sort]);
+function clock(seconds) {
+  const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  if (!parts[0]) parts.shift();
+  return parts.map((part, index) => index ? String(part).padStart(2, "0") : part).join(":");
+}
+
+function updateCard(card, entry) {
+  card.classList.toggle("busy", busy.has(entry.id));
+  const signature = [language, entry.title, entry.channel, entry.progress, entry.resumeAt, entry.duration, entry.membersOnly, entry.group].join("\n");
+  if (card.signature === signature) return;
+  card.signature = signature;
+  const title = entry.title || t("untitled");
+  const url = `https://www.youtube.com/watch?v=${entry.id}${entry.resumeAt ? `&t=${entry.resumeAt}s` : ""}`;
+  card.querySelectorAll("a").forEach((link) => { link.href = url; });
+  card.querySelector(".title").textContent = title;
+  card.querySelector(".title").title = title;
+  card.querySelector(".channel").textContent = entry.channel;
+  card.querySelector(".members").hidden = !entry.membersOnly;
+  card.querySelector(".members").textContent = t("membersOnly");
+  card.querySelector(".length").textContent = entry.duration ? clock(entry.duration) : "";
+  card.querySelector(".bar > span").style.width = `${Math.max(2, entry.progress)}%`;
+  const percent = (entry.progress / 100).toLocaleString(language, { style: "percent" });
+  card.querySelector(".left").textContent = !entry.duration ? ""
+    : entry.resumeAt ? t("left", { time: formatDuration(timeLeft(entry)) })
+      : t("length", { time: formatDuration(entry.duration) });
+  card.querySelector(".percent").textContent = t("watched", { percent });
+  const finishButton = card.querySelector(".finish");
+  finishButton.hidden = !isActive(entry);
+  finishButton.title = t("finish");
+  finishButton.setAttribute("aria-label", t("finishTitle", { title }));
+  const button = card.querySelector(".remove");
+  const removed = entry.group === "removed";
+  button.classList.toggle("text", removed);
+  button.textContent = removed ? t("putBack") : "×";
+  button.title = removed ? "" : t("remove");
+  button.setAttribute("aria-label", t(removed ? "putBackTitle" : "removeTitle", { title }));
+}
+
+function renderList() {
+  const words = query.toLocaleLowerCase(language).split(/\s+/).filter(Boolean);
+  const list = videos.filter((entry) => {
+    if (!isShown(entry, shown)) return false;
+    const text = `${entry.title} ${entry.channel}`.toLocaleLowerCase(language);
+    return words.every((word) => text.includes(word));
+  }).sort(orders[sort]);
+
+  const grid = $("#grid");
+  const visible = list.slice(0, limit);
+  const keep = new Set(visible.map((entry) => entry.id));
+  for (const [id, card] of cards) {
+    if (keep.has(id)) continue;
+    card.remove();
+    cards.delete(id);
+  }
+  visible.forEach((entry, index) => {
+    if (!cards.has(entry.id)) cards.set(entry.id, createCard(entry.id));
+    const card = cards.get(entry.id);
+    updateCard(card, entry);
+    if (grid.children[index] !== card) grid.insertBefore(card, grid.children[index] || null);
+  });
+  $("#more").hidden = list.length <= limit;
+
+  const first = !videos.length && lastScan?.outcome !== "complete";
+  $("#empty").hidden = list.length > 0 || (scan.running && !videos.length);
+  $("#empty h2").hidden = !first;
+  $("#empty p").textContent = t(first ? "firstText" : words.length ? "noMatch" : "noneText");
+}
+
+function renderGroups() {
+  const counts = Object.fromEntries(GROUPS.map((name) => [name, videos.filter((entry) => isShown(entry, name)).length]));
+  if (!counts[shown]) shown = "all";
+  $("#tools").hidden = !videos.length;
+  document.querySelectorAll("#groups button").forEach((button) => {
+    const name = button.dataset.group;
+    button.hidden = name !== "all" && !counts[name];
+    button.setAttribute("aria-pressed", name === shown);
+    const count = document.createElement("span");
+    count.textContent = counts[name].toLocaleString(language);
+    button.replaceChildren(t(name), count);
+  });
+  const note = { members: "membersNote", missing: "missingNote", removed: "removedNote" }[shown];
+  $("#note").hidden = !note;
+  if (note) $("#note span").textContent = t(note);
+  $("#removeAll").hidden = shown !== "missing";
+
+  const seconds = videos.reduce((total, entry) => total + (isShown(entry, "all") ? timeLeft(entry) : 0), 0);
+  $("#summary").textContent = counts.all ? t("summary", { count: counts.all, time: formatDuration(seconds) }) : "";
+}
+
+function renderScan() {
+  const button = $("#scan");
+  button.textContent = t(scan.running ? "stop" : "scan");
+  button.classList.toggle("primary", !scan.running);
+  button.disabled = false;
+  $("#activity").hidden = !scan.running;
+  $("#counter").textContent = !scan.running ? "" : scan.read ? t("scanning", { read: scan.read, found: scan.found }) : t("connecting");
+  $("#outcome").textContent = scan.running || !lastScan ? "" : t(lastScan.outcome, {
+    ago: formatAgo(lastScan.finishedAt),
+    read: lastScan.read,
+    seconds: formatDuration(lastScan.seconds)
+  });
+  const members = videos.filter((entry) => isShown(entry, "members")).length;
+  $("#members").textContent = scan.running || !members ? "" : t("membersFound", { count: members });
+  $("#signIn").hidden = scan.running || lastScan?.outcome !== "signedOut";
 }
 
 function render() {
-  const t = AppI18n.t;
-  const videos = visibleVideos();
-  grid.replaceChildren();
-  empty.classList.toggle("hidden", state.videos.length > 0);
-  grid.classList.toggle("hidden", state.videos.length === 0);
-  summary.textContent = state.videos.length
-    ? t("summary", {
-      total: state.videos.length,
-      filtered: videos.length !== state.videos.length ? t("filtered", { count: videos.length }) : ""
-    })
-    : t("noVideos");
+  renderScan();
+  renderGroups();
+  renderList();
+}
 
-  showMore.classList.toggle("hidden", videos.length <= renderLimit);
-  const fragment = document.createDocumentFragment();
-  for (const video of videos.slice(0, renderLimit)) {
-    const card = template.content.firstElementChild.cloneNode(true);
-    card.querySelectorAll("a").forEach((link) => { link.href = video.url; });
-    const title = video.title || t("unknownTitle");
-    card.querySelector(".thumbnail").src = video.thumbnail;
-    card.querySelector(".thumbnail").alt = t("thumbnailAlt", { title });
-    card.querySelector(".video-title").textContent = title;
-    card.querySelector(".channel").textContent = video.channel || t("unknownChannel");
-    if (video.membersOnly === true) {
-      const availability = card.querySelector(".availability");
-      availability.textContent = t("membersOnly");
-      availability.classList.remove("hidden");
-    }
-    card.querySelector(".progress-label").textContent = `${Math.round(video.progress)}%`;
-    card.querySelector(".progress-fill").style.width = `${video.progress}%`;
-    card.querySelector(".remaining").textContent = t("remaining", {
-      percent: Math.max(1, 100 - Math.round(video.progress))
-    });
-    const remove = card.querySelector(".remove");
-    remove.title = t("remove");
-    remove.setAttribute("aria-label", t("remove"));
-    remove.addEventListener("click", async () => {
-      remove.disabled = true;
-      try {
-        await chrome.runtime.sendMessage({ type: "DISMISS_VIDEO_REQUEST", videoId: video.id });
-      } catch {
-        // Keep showing the stored result if delivery fails so it can be retried.
-      } finally {
-        remove.disabled = false;
-      }
-    });
-    fragment.append(card);
+function scheduleRender() {
+  pending ||= requestAnimationFrame(() => {
+    pending = 0;
+    render();
+  });
+}
+
+function translate() {
+  document.documentElement.lang = language;
+  document.title = t("title");
+  document.querySelectorAll("[data-t]").forEach((node) => { node.textContent = t(node.dataset.t); });
+  document.querySelectorAll("[data-t-label]").forEach((node) => node.setAttribute("aria-label", t(node.dataset.tLabel)));
+  $("#search").placeholder = t("search");
+  $("#language").value = language;
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+// `action` is what the button in the message does: [name of its text, function].
+function toast(text, action) {
+  undo = action?.[1];
+  $("#toast span").textContent = text;
+  $("#undo").hidden = !action;
+  if (action) $("#undo").textContent = t(action[0]);
+  $("#toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("#toast").hidden = true; }, 8000);
+}
+
+async function changeOne(id) {
+  const entry = videos.find((item) => item.id === id);
+  const next = cards.get(id)?.nextElementSibling || cards.get(id)?.previousElementSibling;
+  const putBack = entry.group === "removed";
+  const { ok } = await send({ type: putBack ? "putBack" : "remove", ids: [id] });
+  if (!ok) return toast(t("failed"));
+  if (!putBack) toast(t("removedOne", { title: entry.title || t("untitled") }), ["undo", () => send({ type: "putBack", ids: [id] })]);
+  next?.querySelector(".remove").focus({ preventScroll: true });
+}
+
+async function finish(id) {
+  if (busy.has(id)) return;
+  const { title: name, duration } = videos.find((entry) => entry.id === id);
+  const title = name || t("untitled");
+  busy.add(id);
+  renderList();
+  const cancel = () => send({ type: "undoFinish", id });
+  toast(t("finishing", { title }), ["undo", cancel]);
+  // The report goes to YouTube after five seconds and cannot be taken back.
+  setTimeout(() => { if (undo === cancel) $("#undo").hidden = true; }, 5000);
+  const { ok, reason } = await send({ type: "finish", id });
+  busy.delete(id);
+  renderList();
+  if (ok) toast(t("finished", { title }));
+  else if (reason === "unavailable") toast(t("finishUnavailable"), ["removeOne", () => changeOne(id)]);
+  // Last resort: YouTube's own player reaches the end by itself, and the list follows.
+  else if (reason !== "undone") toast(t("finishFailed"), ["openEnd", () =>
+    window.open(`https://www.youtube.com/watch?v=${id}&t=${Math.max(0, duration - 5)}s`, "_blank", "noopener")]);
+}
+
+$("#scan").addEventListener("click", async () => {
+  $("#scan").disabled = true;
+  if (scan.running) $("#counter").textContent = t("stopping");
+  const { ok } = await send({ type: scan.running ? "stop" : "scan" });
+  if (!ok) {
+    toast(t("failed"));
+    renderScan();
   }
-  grid.append(fragment);
-}
+});
 
-async function load() {
-  await AppI18n.init();
-  const { videos = [], dismissedIds = [], scanLiveResults = null } = await chrome.storage.local.get([
-    "videos",
-    "dismissedIds",
-    "scanLiveResults"
-  ]);
-  state.persisted = Array.isArray(videos) ? videos : [];
-  state.dismissed = Array.isArray(dismissedIds) ? dismissedIds : [];
-  state.live = scanLiveResults;
-  materialize();
+$("#groups").addEventListener("click", (event) => {
+  const name = event.target.closest("button")?.dataset.group;
+  if (!name) return;
+  shown = name;
+  limit = PAGE;
   render();
-}
+});
 
-document.querySelector("#search").addEventListener("input", (event) => {
-  state.query = event.target.value;
-  renderLimit = 60;
+$("#search").addEventListener("input", (event) => {
+  query = event.target.value;
+  limit = PAGE;
   scheduleRender();
 });
-document.querySelector("#sort").addEventListener("change", (event) => {
-  state.sort = event.target.value;
-  renderLimit = 60;
+
+$("#sort").addEventListener("change", (event) => {
+  sort = event.target.value;
+  limit = PAGE;
   render();
 });
-document.querySelector("[data-language-select]").addEventListener("change", async (event) => {
-  await AppI18n.setLanguage(event.target.value);
-  render();
+
+$("#removeAll").addEventListener("click", async () => {
+  const ids = videos.filter((entry) => entry.group === "missing").map((entry) => entry.id);
+  const { ok } = await send({ type: "remove", ids });
+  toast(ok ? t("removedMany", { count: ids.length }) : t("failed"), ok && ["undo", () => send({ type: "putBack", ids })]);
 });
+
+$("#undo").addEventListener("click", () => {
+  $("#toast").hidden = true;
+  undo();
+});
+
+function useTheme(name) {
+  document.documentElement.dataset.theme = name;
+  $(`[name="theme"][value="${name}"]`).checked = true;
+}
+
+$("#settings").addEventListener("click", () => $("#settingsDialog").showModal());
+$(".themes").addEventListener("change", ({ target }) => {
+  localStorage.theme = target.value;
+  useTheme(target.value);
+});
+
+$("#export").addEventListener("click", () => {
+  const backup = { format: "youtube-unfinished-dashboard", version: 2, savedAt: new Date().toISOString(),
+    videos: videos.map(({ group: _, ...entry }) => entry) };
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 1)], { type: "application/json" }));
+  link.download = `youtube-unfinished-${backup.savedAt.slice(0, 10)}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+
+$("#import").addEventListener("click", () => $("#file").click());
+$("#file").addEventListener("change", async ({ target }) => {
+  const [file] = target.files;
+  if (!file) return;
+  const backup = await file.text().then(JSON.parse).catch(() => null);
+  const { ok, added } = await send({ type: "import", backup });
+  $("#settingsDialog").close(); // The message would be covered by the dialog.
+  toast(ok ? t("imported", { count: added }) : t("importFailed"));
+  target.value = "";
+});
+
+$("#reset").addEventListener("click", () => {
+  $("#resetDialog").returnValue = "";
+  $("#resetDialog").showModal();
+});
+$("#resetDialog").addEventListener("close", async ({ target }) => {
+  if (target.returnValue !== "delete") return;
+  $("#settingsDialog").close();
+  if (!(await send({ type: "reset" })).ok) return toast(t("failed"));
+  localStorage.clear();
+  useTheme("red");
+});
+
+$("#language").addEventListener("change", ({ target }) => chrome.storage.local.set({ settings: { language: target.value } }));
+
+const nearEnd = new IntersectionObserver((entries) => {
+  if (!entries.at(-1).isIntersecting) return;
+  limit += PAGE;
+  renderList();
+  // Observing again reports the position once more, in case the screen is still not full.
+  nearEnd.unobserve($("#more"));
+  nearEnd.observe($("#more"));
+}, { rootMargin: "800px" });
+nearEnd.observe($("#more"));
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+function classify() {
+  videos.forEach((entry) => { entry.group = group(entry, completeScan); });
+}
+
+function readState({ videos: list, completeScan: complete, lastScan: last, settings, scan: status }) {
+  if (list !== undefined) videos = [...fromArray(list.newValue).values()];
+  if (complete !== undefined) completeScan = complete.newValue || 0;
+  if (last !== undefined) lastScan = last.newValue || null;
+  if (status !== undefined) scan = status.newValue || { running: false };
+  if (list !== undefined || complete !== undefined) classify();
+  if (settings !== undefined) {
+    useLanguage(settings.newValue?.language);
+    translate();
+  }
+}
 
 chrome.storage.onChanged.addListener((changes) => {
-  if (changes.videos) state.persisted = Array.isArray(changes.videos.newValue) ? changes.videos.newValue : [];
-  if (changes.dismissedIds) {
-    state.dismissed = Array.isArray(changes.dismissedIds.newValue) ? changes.dismissedIds.newValue : [];
-  }
-  if (changes.scanLiveResults) state.live = changes.scanLiveResults.newValue;
-  if (changes.videos || changes.dismissedIds || changes.scanLiveResults) {
-    materialize();
-    scheduleRender();
-  }
-  if (changes.settings) AppI18n.init().then(render);
+  readState(changes);
+  scheduleRender();
 });
 
-load();
+const stored = {
+  ...await chrome.storage.local.get({ videos: [], completeScan: 0, lastScan: null, settings: {} }),
+  ...await chrome.storage.session.get({ scan: { running: false } })
+};
+useTheme(document.documentElement.dataset.theme);
+readState(Object.fromEntries(Object.entries(stored).map(([key, value]) => [key, { newValue: value }])));
+render();
+
+if (scan.running) send({ type: "resume" });
+
+// Coming back from a video shows at once what was watched. YouTube needs a few
+// seconds to record the end of a video, so look a second time shortly after.
+let lookAgain;
+function refresh() {
+  if (document.visibilityState !== "visible") return;
+  send({ type: "refresh" });
+  clearTimeout(lookAgain);
+  lookAgain = setTimeout(send, 6000, { type: "refresh" });
+}
+refresh();
+addEventListener("focus", refresh);
+document.addEventListener("visibilitychange", refresh);
+setInterval(() => { if (document.visibilityState === "visible") send({ type: "refresh" }); }, 60000);

@@ -1,53 +1,43 @@
-name: Release Extension Package
+name: Test and release
 
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
 
 permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Extract extension version from manifest.json
-        id: get_version
-        run: |
-          VERSION=$(node -p "require('./manifest.json').version")
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-          echo "Version is $VERSION"
-
-      - name: Create release zip package
-        run: |
-          mkdir -p dist
-          ZIP_NAME="youtube-unfinished-dashboard-${{ env.VERSION }}.zip"
-          zip -r "dist/$ZIP_NAME" \
-            manifest.json \
-            background.js \
-            dashboard.html \
-            dashboard.js \
-            i18n.js \
-            popup.html \
-            popup.js \
-            scanner.js \
-            styles.css \
-            README.md \
-            LICENSE
-          echo "ZIP_PATH=dist/$ZIP_NAME" >> $GITHUB_ENV
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          files: ${{ env.ZIP_PATH }}
-          tag_name: ${{ github.ref_name }}
-          name: Release ${{ github.ref_name }}
-          draft: false
-          prerelease: false
-          generate_release_notes: true
+          node-version: 24
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Package
+        shell: pwsh
+        run: ./scripts/build-zip.ps1
+
+      - name: Browser tests on the packaged extension
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
+          EXTENSION: dist/unpacked
+        run: |
+          unzip -q dist/*.zip -d dist/unpacked
+          npm install --no-save --no-package-lock puppeteer
+          node tests/browser.mjs /usr/bin/google-chrome
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./manifest.json').version")"
+          gh release create "$GITHUB_REF_NAME" dist/*.zip --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

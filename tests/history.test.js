@@ -1,0 +1,201 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { FIELD_MASK, parsePage, readCursor, readHistory, writeCursor } from "../history.js";
+import { fakeYouTube, lockup } from "./fake-youtube.mjs";
+
+const NOW = 1798000000;
+const DAY = 86400;
+const videoId = (number) => `v${String(number).padStart(10, "0")}`;
+
+function random(seed) {
+  return () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+}
+
+async function read(history, options = {}, server = fakeYouTube(history, options)) {
+  const seen = new Map();
+  let running = 0;
+  let peak = 0;
+  const pages = [];
+  const result = await readHistory({
+    now: NOW,
+    request: async (body, mask) => {
+      peak = Math.max(peak, ++running);
+      // Replies arrive out of order, as they do on a network.
+      for (let turns = options.delay?.() ?? 1; turns > 0; turns -= 1) await null;
+      running -= 1;
+      return server.browse(body, mask);
+    },
+    onPage: (page) => {
+      pages.push(page);
+      page.videos.forEach((video) => seen.set(video.id, video));
+    }
+  });
+  return { ...result, seen, peak, server, requested: pages };
+}
+
+test("a token captured from YouTube is decoded and rebuilt byte for byte", () => {
+  const token = writeCursor({ seconds: 1797965501, nanos: 33750000, sections: 3 });
+  assert.match(token, /^4qmFsgJMEglGRWhpc3Rvcnka/);
+  assert.deepEqual(readCursor(token), { seconds: 1797965501, nanos: 33750000, sections: 3 });
+  assert.equal(readCursor("4qmFsgJMEglGRWhpc3Rvcnka"), null);
+  assert.equal(readCursor("not a token"), null);
+});
+
+test("100 random histories are read without missing a single entry", async () => {
+  for (let seed = 1; seed <= 100; seed += 1) {
+    const next = random(seed);
+    const history = [];
+    const count = Math.floor(next() ** 2 * 3000);
+    let at = NOW - next() * DAY;
+    for (let index = 0; index < count; index += 1) {
+      history.push({ at, id: videoId(index), progress: 50 });
+      // Bursts, ordinary days, and breaks lasting up to three years.
+      const kind = next();
+      at -= kind < 0.7 ? next() * 900 : kind < 0.999 ? next() * 2 * DAY : next() * 1000 * DAY;
+      if (at < 1120000000) break;
+    }
+    const delays = random(seed + 1000);
+    const pageSize = 1 + Math.floor(next() * 150);
+    const result = await read(history, { pageSize, delay: () => 1 + Math.floor(delays() * 8) });
+    assert.equal(result.seen.size, history.length, `seed ${seed}`);
+    assert.equal(result.complete, true, `seed ${seed}`);
+  }
+});
+
+test("a long history is read in parallel with little repeated work", async () => {
+  const history = Array.from({ length: 30000 }, (_, index) => ({ at: NOW - index * 3000 - 5, id: videoId(index), progress: 50 }));
+  const { seen, peak, server } = await read(history);
+  assert.equal(seen.size, 30000);
+  assert.equal(peak, 12);
+  assert.ok(server.requests < 300 * 1.15, `${server.requests} requests for 300 pages`);
+});
+
+test("an empty history and a single page both finish", async () => {
+  assert.deepEqual((({ complete, pages }) => ({ complete, pages }))(await read([])), { complete: true, pages: 1 });
+  const { seen, server } = await read([{ at: NOW - 60, id: videoId(1), progress: 30 }]);
+  assert.equal(seen.size, 1);
+  assert.equal(server.requests, 1);
+});
+
+test("entries sharing one timestamp are all read", async () => {
+  const history = Array.from({ length: 400 }, (_, index) => ({ at: NOW - Math.floor(index / 40) * 5000 - 5, id: videoId(index), progress: 5 }));
+  assert.equal((await read(history, { pageSize: 40 })).seen.size, 400);
+});
+
+test("an unfamiliar token format falls back to following YouTube's own tokens", async () => {
+  const history = Array.from({ length: 1000 }, (_, index) => ({ at: NOW - index * 3000 - 5, id: videoId(index), progress: 50 }));
+  const { seen, peak, complete } = await read(history, { sign: (cursor) => `opaque-${cursor.seconds}` });
+  assert.equal(seen.size, 1000);
+  assert.equal(peak, 1);
+  assert.equal(complete, true);
+});
+
+test("a chain that YouTube cuts short is reported as incomplete", async () => {
+  const history = Array.from({ length: 5000 }, (_, index) => ({ at: NOW - index * 9000 - 5, id: videoId(index), progress: 50 }));
+  const server = fakeYouTube(history);
+  const { browse } = server;
+  server.browse = (body, mask) => {
+    const json = browse(body, mask);
+    const cursor = body.continuation && readCursor(body.continuation).seconds;
+    if (cursor < NOW - 100 * DAY && cursor > NOW - 160 * DAY) {
+      const list = json.onResponseReceivedActions[0].appendContinuationItemsAction;
+      list.continuationItems = list.continuationItems.filter((item) => !item.continuationItemRenderer);
+    }
+    return json;
+  };
+  assert.equal((await read(history, {}, server)).complete, false);
+});
+
+test("a repeated token stops the scan instead of looping", async () => {
+  const history = Array.from({ length: 1000 }, (_, index) => ({ at: NOW - index * 3000 - 5, id: videoId(index), progress: 50 }));
+  await assert.rejects(read(history, { sign: () => "same" }), /historyLoop/);
+});
+
+test("a refused field mask is dropped and the scan continues", async () => {
+  const history = Array.from({ length: 500 }, (_, index) => ({ at: NOW - index * 3000 - 5, id: videoId(index), progress: 50 }));
+  const server = fakeYouTube(history);
+  const { browse } = server;
+  let refused = 0;
+  server.browse = (body, mask) => {
+    if (!mask) return browse(body, mask);
+    refused += 1;
+    throw Object.assign(new Error("400"), { badMask: true });
+  };
+  assert.equal((await read(history, {}, server)).seen.size, 500);
+  assert.equal(refused, 1);
+});
+
+test("videos in a card type the mask does not know are still found", async () => {
+  const history = Array.from({ length: 700 }, (_, index) => ({ at: NOW - index * 3000 - 5, id: videoId(index), progress: 50 }));
+  const wrapped = (entry, mask) => entry.id.endsWith("7") ? (mask ? {} : { futureCardRenderer: { content: lockup(entry) } }) : lockup(entry);
+  assert.equal((await read(history, { render: wrapped })).seen.size, 700);
+});
+
+test("only pages holding an unknown entry are read in full", async () => {
+  const history = Array.from({ length: 3000 }, (_, index) => ({ at: NOW - index * 3000 - 5, id: videoId(index), progress: 50 }));
+  const notice = (entry, mask) => entry.id.endsWith("500") ? (mask ? {} : { noticeRenderer: { text: "…" } }) : lockup(entry);
+  const { server, seen } = await read(history, { render: notice });
+  assert.equal(seen.size, 2997);
+  assert.ok(server.masks.filter((mask) => mask === null).length <= 6);
+});
+
+test("a signed-out reply is not mistaken for an empty history", async () => {
+  await assert.rejects(readHistory({ now: NOW, onPage() {},
+    request: async () => ({ responseContext: { mainAppWebResponseContext: { loggedOut: true } } }) }), /signedOut/);
+});
+
+test("the exact resume position replaces YouTube's rounded progress bar", () => {
+  const page = (entry) => parsePage(fakeYouTube([{ at: NOW, id: videoId(1), ...entry }]).browse({ browseId: "FEhistory" })).videos[0];
+  // Drawn as 10% by YouTube, 2% in reality.
+  assert.deepEqual(page({ progress: 2, duration: 5000, resumeAt: 100 }),
+    { id: videoId(1), title: `Video ${videoId(1)}`, channel: "Channel", duration: 5000, progress: 2, resumeAt: 100 });
+  assert.equal(page({ progress: 100, duration: 60 }).progress, 100);
+  assert.equal(page({ progress: 100, duration: 60 }).resumeAt, undefined);
+  assert.equal(page({ progress: null }).progress, null);
+  // Opened, but YouTube kept no position: drawn as 10%, really just started.
+  assert.equal(page({ progress: 3 }).resumeAt, 0);
+  assert.equal(page({ progress: 3 }).progress, 0);
+  assert.equal(page({ progress: 55 }).progress, 55);
+  assert.equal(page({ progress: 99.8, duration: 10000, resumeAt: 9980 }).progress, 99);
+  assert.equal(page({ progress: 40, membersOnly: true }).membersOnly, true);
+});
+
+test("the older card layout, shelves and Shorts are understood", () => {
+  const { videos, shorts, unknown } = parsePage({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [
+    { itemSectionRenderer: { contents: [
+      { videoRenderer: { videoId: "abcdefghijk", title: { runs: [{ text: "Old " }, { text: "layout" }] },
+        lengthText: { simpleText: "1:00:00" }, shortBylineText: { runs: [{ text: "Someone" }] },
+        thumbnailOverlays: [{}, { thumbnailOverlayResumePlaybackRenderer: { percentDurationWatched: 25 } }],
+        navigationEndpoint: { watchEndpoint: { startTimeSeconds: 900 } },
+        badges: [{ metadataBadgeRenderer: { style: "BADGE_STYLE_TYPE_MEMBERS_ONLY" } }] } },
+      { shelfRenderer: { content: { verticalListRenderer: { items: [lockup({ id: "shelfvideo1", progress: 40 })] } } } },
+      { lockupViewModel: { contentId: "PLsomeplaylist" } },
+      { lockupViewModel: { contentId: "short-video", contentType: "LOCKUP_CONTENT_TYPE_SHORT" } },
+      { reelShelfRenderer: { items: [{ shortsLockupViewModel: { entityId: "history-shorts-shelf-item-aaaaaaaaaaa" } }] } }
+    ] } }] } }] });
+  assert.equal(videos.pop().id, "shelfvideo1");
+  assert.deepEqual(videos, [{ id: "abcdefghijk", title: "Old layout", channel: "Someone", duration: 3600,
+    progress: 25, resumeAt: 900, membersOnly: true }]);
+  assert.deepEqual(shorts, ["short-video", "aaaaaaaaaaa"]);
+  assert.equal(unknown, 0);
+});
+
+test("the field mask has balanced parentheses", () => {
+  assert.equal(FIELD_MASK.split("(").length, FIELD_MASK.split(")").length);
+});
+
+test("an update reads only what is newer than the given time", async () => {
+  const now = 1.8e9;
+  const history = Array.from({ length: 5000 }, (_, index) => ({ at: now - index * 1000, id: `v${String(index).padStart(10, "0")}`, progress: 40 }));
+  for (const [newer, most] of [[50, 1], [950, 14]]) {
+    const youtube = fakeYouTube(history);
+    const read = new Set();
+    await readHistory({ request: async (body, mask) => youtube.browse(body, mask), now, since: now - newer * 1000,
+      onPage: (page) => page.videos.forEach((video) => read.add(video.id)) });
+    assert.ok(history.slice(0, newer).every((entry) => read.has(entry.id)));
+    assert.ok(youtube.requests <= most, `${youtube.requests} requests for ${newer} entries`);
+  }
+});

@@ -3,66 +3,116 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title data-i18n="dashboardTitle">Unfinished videos</title>
+  <title>Unfinished videos</title>
+  <link rel="icon" href="icons/32.png">
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="styles.css">
+  <script type="module" src="dashboard.js"></script>
 </head>
 <body>
+  <div id="activity" class="activity" hidden><span></span></div>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark">▶</span><span>Unfinished</span></div>
-    <select class="language-select" data-language-select data-i18n-label="language">
-      <option value="en">English</option>
-      <option value="vi">Tiếng Việt</option>
-      <option value="es">Español</option>
-      <option value="ja">日本語</option>
-    </select>
+    <div class="brand">
+      <svg viewBox="0 0 30 22" aria-hidden="true"><rect width="30" height="22" rx="6" fill="#e3261c"/><path fill="#fff" fill-opacity=".45" d="M6 13h18v3H6z"/><path fill="#fff" d="M6 13h11v3H6z"/></svg>
+      Unfinished
+    </div>
+    <button id="settings" class="button" type="button" data-t="settings"></button>
   </header>
-  <main class="dashboard-shell">
+
+  <main>
     <section class="hero">
-      <p class="eyebrow" data-i18n="library">PERSONAL LIBRARY</p>
-      <h1 data-i18n="continueTitle">Continue where you left off.</h1>
-      <p id="summary" class="muted" data-i18n="loadingList">Loading your list…</p>
-      <div class="backup-actions">
-        <button id="restoreBackup" class="button compact ghost" data-i18n="restoreBackup">Restore from backup</button>
-        <input id="backupFile" type="file" accept=".json,application/json" hidden>
-        <p id="restoreStatus" class="muted" role="status"></p>
+      <div>
+        <p id="summary"></p>
+        <h1 data-t="headline"></h1>
+        <p class="state"><span id="counter"></span><span id="outcome" role="status"></span> <span id="members"></span>
+          <a id="signIn" href="https://www.youtube.com/" target="_blank" rel="noreferrer" data-t="openYouTube" hidden></a></p>
       </div>
+      <button id="scan" class="button primary" type="button"></button>
     </section>
-    <section class="toolbar">
-      <label class="search"><span>⌕</span><input id="search" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Search videos or channels…"></label>
-      <select id="sort" data-i18n-label="sortLabel">
-        <option value="recent" data-i18n="sortRecent">Recently found</option>
-        <option value="progress-desc" data-i18n="sortProgressDesc">Closest to finished</option>
-        <option value="progress-asc" data-i18n="sortProgressAsc">Just started</option>
-        <option value="title" data-i18n="sortTitle">By title</option>
+
+    <div class="tools" id="tools">
+      <div class="groups" id="groups" role="group">
+        <button type="button" data-group="all"></button>
+        <button type="button" data-group="started"></button>
+        <button type="button" data-group="middle"></button>
+        <button type="button" data-group="ending"></button>
+        <button type="button" data-group="members"></button>
+        <button type="button" data-group="missing"></button>
+        <button type="button" data-group="removed"></button>
+      </div>
+      <input id="search" type="search" autocomplete="off" spellcheck="false" data-t-label="search">
+      <select id="sort" data-t-label="sort">
+        <option value="recent" data-t="recent"></option>
+        <option value="shortest" data-t="shortest"></option>
+        <option value="furthest" data-t="furthest"></option>
+        <option value="title" data-t="byTitle"></option>
       </select>
+    </div>
+    <p id="note" class="note" hidden><span></span> <button id="removeAll" class="link" type="button" data-t="removeAll"></button></p>
+    <ul id="grid" class="grid"></ul>
+    <section id="empty" class="empty" hidden>
+      <h2 data-t="firstTitle"></h2>
+      <p></p>
     </section>
-    <section id="empty" class="empty hidden">
-      <div class="empty-icon">▶</div>
-      <h2 data-i18n="emptyTitle">No unfinished videos yet</h2>
-      <p data-i18n="emptyText">Use Scan from the extension popup to build your list.</p>
-    </section>
-    <section id="grid" class="video-grid" aria-live="polite"></section>
-    <button id="showMore" class="button compact hidden" data-i18n="showMore">Show more</button>
+    <div id="more" hidden></div>
   </main>
-  <template id="cardTemplate">
-    <article class="video-card">
-      <a class="thumb-link" target="_blank" rel="noreferrer">
-        <img class="thumbnail" alt="" loading="lazy">
-        <span class="progress-label"></span>
-        <span class="progress-track"><span class="progress-fill"></span></span>
-      </a>
-      <div class="card-content">
-        <a class="video-title" target="_blank" rel="noreferrer"></a>
-        <p class="channel"></p>
-        <p class="availability hidden"></p>
-        <div class="card-footer">
-          <span class="remaining"></span>
-          <button class="remove" data-i18n-title="remove" title="Remove from dashboard" aria-label="Remove from dashboard">×</button>
+
+  <footer class="foot" data-t="privacy"></footer>
+
+  <div id="toast" class="toast" role="status" hidden><span></span> <button id="undo" class="link" type="button"></button></div>
+
+  <dialog id="settingsDialog" aria-labelledby="settingsHeading">
+    <form method="dialog">
+      <h2 id="settingsHeading" data-t="settings"></h2>
+      <fieldset>
+        <legend data-t="theme"></legend>
+        <div class="themes">
+          <label><input type="radio" name="theme" value="red"><span class="swatch" data-theme="red"></span><span data-t="themeRed"></span></label>
+          <label><input type="radio" name="theme" value="dark"><span class="swatch" data-theme="dark"></span><span data-t="themeDark"></span></label>
+          <label><input type="radio" name="theme" value="light"><span class="swatch" data-theme="light"></span><span data-t="themeLight"></span></label>
         </div>
+      </fieldset>
+      <h3 data-t="language"></h3>
+      <select id="language" data-t-label="language">
+        <option value="en">English</option>
+        <option value="vi">Tiếng Việt</option>
+        <option value="es">Español</option>
+        <option value="ja">日本語</option>
+      </select>
+      <h3 data-t="data"></h3>
+      <div class="row">
+        <button id="export" class="button" type="button" data-t="export"></button>
+        <button id="import" class="button" type="button" data-t="import"></button>
+        <button id="reset" class="button danger" type="button" data-t="reset"></button>
       </div>
-    </article>
+      <input id="file" type="file" accept=".json,application/json" hidden>
+      <menu><button class="button primary" data-t="done"></button></menu>
+    </form>
+  </dialog>
+
+  <dialog id="resetDialog" aria-labelledby="resetHeading">
+    <form method="dialog">
+      <h2 id="resetHeading" data-t="reset"></h2>
+      <p data-t="resetText"></p>
+      <menu>
+        <button class="button" value="cancel" data-t="cancel"></button>
+        <button class="button danger" value="delete" data-t="delete"></button>
+      </menu>
+    </form>
+  </dialog>
+
+  <template id="card">
+    <li class="card">
+      <a class="thumb" target="_blank" rel="noreferrer" tabindex="-1" aria-hidden="true">
+        <img alt="" loading="lazy" decoding="async" width="320" height="180">
+        <span class="members" hidden></span>
+        <span class="length"></span>
+        <span class="bar"><span></span></span>
+      </a>
+      <a class="title" target="_blank" rel="noreferrer"></a>
+      <p class="channel"></p>
+      <p class="facts"><span class="left"></span><span class="percent"></span><button class="finish" type="button">✓</button><button class="remove" type="button"></button></p>
+    </li>
   </template>
-  <script src="i18n.js"></script>
-  <script src="dashboard.js"></script>
 </body>
 </html>

@@ -22,3 +22,6 @@ build/
 
 # Local backup / nested output folder
 youtube-unfinished-dashboard-2.1.0/
+
+# Test tools
+node_modules/

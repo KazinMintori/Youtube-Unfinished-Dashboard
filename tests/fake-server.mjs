@@ -1,0 +1,81 @@
+// Serves the fake History over HTTP/2 as www.youtube.com and rejects any request
+// that YouTube itself would reject. Needs openssl on the PATH.
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { createSecureServer } from "node:http2";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeYouTube } from "./fake-youtube.mjs";
+
+export const COOKIE = "test-only-value";
+
+export async function startServer(history, { latency = 0, pageSize = 100 } = {}) {
+  const folder = mkdtempSync(join(tmpdir(), "unfinished-cert-"));
+  const [key, cert] = [join(folder, "key.pem"), join(folder, "cert.pem")];
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=www.youtube.com",
+    "-keyout", key, "-out", cert], { stdio: "ignore", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
+
+  const state = { youtube: fakeYouTube(history, { pageSize }), signedIn: true, problems: [], reports: [], records: true, posts: 0, open: 0, peak: 0, fail: null, latency };
+  const sessions = new Set();
+  const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (request, response) => {
+    if (request.method === "GET" && request.url === "/feed/history") {
+      if (!(request.headers.cookie || "").includes(`SAPISID=${COOKIE}`)) state.problems.push("History page requested without the cookie");
+      response.writeHead(200, { "content-type": "text/html" });
+      response.write(`<script>ytcfg.set({"GL":"US","HL":"en","INNERTUBE_CLIENT_VERSION":"2.20261222.00.00",` +
+        `"LOGGED_IN":${state.signedIn},"SESSION_INDEX":"0"});</script>`);
+      setTimeout(() => response.end(`<script>var ytInitialData = ${JSON.stringify("x".repeat(3e6))}</script>`), 300);
+      return;
+    }
+    // Watch reports: only the signed address handed out for that video is recorded.
+    if (request.method === "GET" && request.url.startsWith("/api/stats/")) {
+      const report = new URL(request.url, "https://www.youtube.com").searchParams;
+      const entry = history.find((item) => item.id === report.get("docid"));
+      const complete = report.get("st") === "0" && Number(report.get("et")) >= entry.duration - 1;
+      if (state.records && request.url.startsWith("/api/stats/watchtime") && complete && report.get("vm") === `signed-${entry.id}` &&
+          report.get("cpn").length === 16 && (request.headers.cookie || "").includes(`SAPISID=${COOKIE}`)) {
+        Object.assign(entry, { progress: 100, resumeAt: 0, at: Date.now() / 1000 });
+        setTimeout(() => { state.youtube = fakeYouTube(history, { pageSize }); }, 1200); // YouTube takes a moment too.
+      }
+      state.reports.push(entry.id);
+      return response.writeHead(204).end();
+    }
+    if (request.method !== "POST" || !/^\/youtubei\/v1\/(browse|player)\?/.test(request.url)) {
+      response.writeHead(404).end();
+      return;
+    }
+    state.posts += 1;
+    state.peak = Math.max(state.peak, ++state.open);
+    let body = "";
+    try {
+      for await (const chunk of request) body += chunk;
+    } catch {
+      state.open -= 1; // The browser cancelled the request.
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, state.latency));
+    state.open -= 1;
+    const [, time, hash] = /^SAPISIDHASH (\d+)_([0-9a-f]{40})$/.exec(request.headers.authorization || "") || [];
+    const expected = createHash("sha1").update(`${time} ${COOKIE} https://www.youtube.com`).digest("hex");
+    if (request.headers.origin !== "https://www.youtube.com") state.problems.push(`Origin ${request.headers.origin}`);
+    if (hash !== expected) state.problems.push("wrong signature");
+    if (!(request.headers.cookie || "").includes(`SAPISID=${COOKIE}`)) state.problems.push("request without the cookie");
+    const status = state.fail?.(state.posts);
+    if (status === "drop") return request.stream.close(2);
+    if (status) return response.writeHead(status, { "content-type": "application/json" }).end("{}");
+    response.writeHead(200, { "content-type": "application/json" });
+    if (request.url.startsWith("/youtubei/v1/player")) {
+      const entry = history.find((item) => item.id === JSON.parse(body).videoId);
+      const address = (kind) => ({ baseUrl: `https://s.youtube.com/api/stats/${kind}?docid=${entry.id}&len=${entry.duration}&vm=signed-${entry.id}` });
+      return response.end(JSON.stringify(entry.membersOnly ? { playabilityStatus: { status: "UNPLAYABLE" } }
+        : { playbackTracking: { videostatsPlaybackUrl: address("playback"), videostatsWatchtimeUrl: address("watchtime") } }));
+    }
+    response.end(JSON.stringify(state.youtube.browse(JSON.parse(body), request.headers["x-goog-fieldmask"] || null)));
+  });
+  server.on("session", (session) => {
+    sessions.add(session);
+    session.on("error", () => {}).on("close", () => sessions.delete(session));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return Object.assign(state, { port: server.address().port, close: () => { sessions.forEach((session) => session.destroy()); server.close(); } });
+}

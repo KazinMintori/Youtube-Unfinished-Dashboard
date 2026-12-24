@@ -1,0 +1,276 @@
+// Runs the real extension in a real browser against the fake server.
+//   npm install --no-save puppeteer && node tests/browser.mjs [path to Chrome or Edge] [part of a check's name]
+// Set EXTENSION to a folder to check an unpacked release instead of the source.
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { COOKIE, startServer } from "./fake-server.mjs";
+
+const { default: puppeteer } = await import(process.env.PUPPETEER || "puppeteer");
+const NOW = Date.now() / 1000;
+const videoId = (number) => `v${String(number).padStart(10, "0")}`;
+
+export async function launch(server, options = {}) {
+  const browser = await puppeteer.launch({
+    executablePath: process.argv[2] || undefined,
+    pipe: true,
+    enableExtensions: [resolve(process.env.EXTENSION || join(import.meta.dirname, ".."))],
+    userDataDir: mkdtempSync(join(tmpdir(), "unfinished-browser-")),
+    args: [`--host-resolver-rules=MAP www.youtube.com 127.0.0.1:${server.port}`, "--ignore-certificate-errors"],
+    ...options
+  });
+  await browser.setCookie({ name: "SAPISID", value: COOKIE, domain: ".youtube.com", path: "/", secure: true, sameSite: "Lax" });
+  const target = await browser.waitForTarget((item) => item.url().endsWith("/dashboard.html"));
+  const page = await target.page();
+  await page.bringToFront(); // The browser's own first tab can take the focus, and hidden pages do not draw.
+  page.setDefaultTimeout(20000);
+  await page.waitForFunction(() => document.querySelector("#scan").textContent);
+  return { browser, page };
+}
+
+const text = (page, selector) => page.$eval(selector, (node) => node.textContent);
+const stored = (page) => page.evaluate(() => chrome.storage.local.get());
+const finished = (page) => page.waitForFunction(async () => !(await chrome.storage.session.get("scan")).scan?.running &&
+  document.querySelector("#outcome").textContent);
+async function scan(page) {
+  await page.click("#scan");
+  await page.waitForFunction(() => !document.querySelector("#activity").hidden);
+  await finished(page);
+}
+
+// 5,000 watched videos over two years: 1 in 50 unfinished.
+const makeHistory = () => Array.from({ length: 5000 }, (_, index) => ({
+  at: NOW - 3600 - index * 12600, id: videoId(index), title: `Video ${index}`, duration: 1000,
+  ...(index % 50 === 7 ? { progress: 40, resumeAt: 400 + index % 100 } : { progress: 100 })
+}));
+
+const checks = {
+  async "one click lists every unfinished video"() {
+    const history = makeHistory();
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      await scan(page);
+      const data = await stored(page);
+      assert.equal(data.lastScan.outcome, "complete");
+      assert.equal(data.lastScan.read, 5000);
+      assert.equal(data.videos.length, 100);
+      assert.deepEqual(data.videos.map((video) => video.id), history.filter((entry) => entry.progress < 100).map((entry) => entry.id));
+      assert.deepEqual(server.problems, []);
+      assert.ok(server.peak > 6, `only ${server.peak} requests at once`);
+      assert.equal((await browser.pages()).filter((tab) => tab.url().includes("youtube.com")).length, 0);
+
+      // The list loads further rows as it is scrolled.
+      assert.equal(await page.$$eval(".card", (cards) => cards.length), 60);
+      await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 100);
+      await page.evaluate(() => new Promise((drawn) => { scrollTo(0, 0); requestAnimationFrame(() => requestAnimationFrame(drawn)); }));
+      assert.match(await page.$eval(".card .title", (link) => link.href), /watch\?v=v0000000007&t=407s$/);
+
+      // Remove, undo, remove again: the choice survives the next scan until the video is watched further.
+      await page.click(".card .remove");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 99);
+      await page.click("#undo");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 100);
+      await page.click(".card .remove");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 99);
+      await scan(page);
+      assert.equal((await stored(page)).videos[0].removedAt, 407);
+      history[7].resumeAt = 500;
+      history[57].progress = 100;
+      history.splice(107, 1);
+      server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
+      await scan(page);
+      const after = await stored(page);
+      assert.equal(after.videos[0].removedAt, undefined);
+      assert.equal(after.videos.some((video) => video.id === videoId(57)), false);
+      await page.click('[data-group="missing"]');
+      assert.equal(await text(page, ".card .title"), "Video 107");
+
+      await page.click('[data-group="all"]');
+      await page.type("#search", "video 1207");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 1);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "a video can be marked as watched, and the list follows YouTube"() {
+    const history = makeHistory();
+    history[107].membersOnly = true;
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      const titles = () => page.$$eval(".card .title", (nodes) => nodes.map((node) => node.textContent));
+      const message = (part) => page.waitForFunction((wanted) => document.querySelector("#toast span").textContent.includes(wanted), {}, part);
+      await scan(page);
+      assert.match(await text(page, "#members"), /^1 video on your list is now members-only/);
+
+      // Undo in time: nothing reaches YouTube.
+      await page.click(".card .finish");
+      await message("Marking as watched: Video 7");
+      await page.click("#undo");
+      await page.waitForFunction(() => !document.querySelector(".busy"));
+      assert.deepEqual(server.reports, []);
+
+      await page.click(".card .finish");
+      await message("YouTube now shows it as watched: Video 7");
+      assert.equal(history[7].progress, 100);
+      assert.deepEqual(new Set(server.reports), new Set([videoId(7)]));
+      await page.waitForFunction(() => document.querySelector(".card .title").textContent === "Video 57");
+
+      // YouTube gives no address for a video this account cannot open.
+      await page.click('[data-group="members"]');
+      assert.deepEqual(await titles(), ["Video 107"]);
+      await page.click(".card .finish");
+      await message("cannot be marked");
+      await page.click("#undo");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length !== 1);
+
+      // YouTube accepts the reports but never records them: three attempts, no false success.
+      server.records = false;
+      server.reports.length = 0;
+      await page.click('[data-group="all"]');
+      await page.click(".card .finish");
+      await page.waitForFunction(() => document.querySelector("#toast span").textContent.includes("did not record"), { timeout: 40000 });
+      assert.equal(server.reports.length, 6);
+      assert.equal(await text(page, ".card .title"), "Video 57");
+      assert.equal(await text(page, "#undo"), "Open the end");
+
+      // Watched elsewhere: the card goes as soon as the dashboard is looked at again.
+      Object.assign(history[57], { progress: 100, at: Date.now() / 1000 });
+      server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
+      await new Promise((done) => setTimeout(done, 3000));
+      const [posts, started] = [server.posts, Date.now()];
+      await page.evaluate(() => dispatchEvent(new Event("focus")));
+      await page.waitForFunction(() => document.querySelector(".card .title").textContent === "Video 157");
+      assert.ok(Date.now() - started < 3000);
+      assert.ok(server.posts - posts <= 2, `${server.posts - posts} requests for an update`);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "failures, stopping and signing out keep the list"() {
+    const history = makeHistory();
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      // One reply in nine is a server error or a dropped connection.
+      server.fail = (count) => count % 9 === 0 ? (count % 2 ? 503 : "drop") : null;
+      await scan(page);
+      assert.equal((await stored(page)).lastScan.outcome, "complete");
+      assert.equal((await stored(page)).videos.length, 100);
+
+      server.fail = () => 403; // Every request is refused: stop asking.
+      await scan(page);
+      assert.equal((await stored(page)).lastScan.outcome, "signedOut");
+      server.fail = null;
+
+      server.latency = 1500;
+      await page.click("#scan");
+      await page.waitForFunction(() => document.querySelector("#counter").textContent.includes("Videos read"));
+      const pressed = Date.now();
+      await page.click("#scan");
+      await finished(page);
+      assert.ok(Date.now() - pressed < 1000, "Stop must be immediate");
+      assert.equal((await stored(page)).lastScan.outcome, "stopped");
+      assert.equal((await stored(page)).videos.length, 100);
+
+      server.signedIn = false;
+      await scan(page);
+      assert.equal((await stored(page)).lastScan.outcome, "signedOut");
+      assert.equal(await page.$eval("#signIn", (link) => link.hidden), false);
+      assert.equal((await stored(page)).videos.length, 100);
+
+      await page.click("#settings");
+      await page.click(".themes label:last-child");
+      assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), "rgb(255, 255, 255)");
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector("#scan").textContent);
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "light");
+      await page.click("#settings");
+      await page.click("#reset");
+      await page.click("#resetDialog .danger");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 0);
+      assert.deepEqual(await stored(page), {});
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "red");
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "a scan continues while other tabs and windows are used"() {
+    const history = makeHistory();
+    const server = await startServer(history, { latency: 400 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await page.click("#scan");
+      await page.waitForFunction(() => document.querySelector("#counter").textContent.includes("Videos read"));
+      const before = server.posts;
+      const other = await browser.newPage(); // Covers the dashboard, as switching tabs does.
+      await other.bringToFront();
+      await new Promise((done) => setTimeout(done, 2000));
+      assert.ok(server.posts > before + 10, `only ${server.posts - before} requests while hidden`);
+      const window = await other.createCDPSession();
+      const { windowId } = await window.send("Browser.getWindowForTarget");
+      await window.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+      const worker = await (await browser.waitForTarget((item) => item.type() === "service_worker")).worker();
+      const read = () => worker.evaluate(async () => (await chrome.storage.local.get("lastScan")).lastScan);
+      for (let wait = 0; wait < 60 && !await read(); wait += 1) await new Promise((done) => setTimeout(done, 250));
+      assert.equal((await read())?.outcome, "complete");
+      assert.equal((await read()).read, 5000);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "a scan survives losing its worker, and version 2 data is kept"() {
+    const history = makeHistory();
+    const server = await startServer(history, { latency: 250 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      const endWorker = async () => {
+        const worker = await browser.waitForTarget((item) => item.type() === "service_worker");
+        await (await worker.worker()).close();
+      };
+      await page.evaluate(() => chrome.storage.local.set({ videos: [{ id: "oldsavedone", title: "From version 2", channel: "C",
+        url: "https://www.youtube.com/watch?v=oldsavedone", thumbnail: "x", progress: 33, discoveredAt: "2026-11-26T00:00:00.000Z" }] }));
+      await endWorker();
+      await page.click("#scan");
+      // Results are saved during the scan, so a worker that ends loses nothing.
+      await page.waitForFunction(async () => (await chrome.storage.local.get("videos")).videos.length > 1);
+      await endWorker();
+      const partial = (await stored(page)).videos.length;
+      assert.ok(partial > 1 && partial < 101, `${partial} videos saved`);
+      // The dashboard is closed. Only the alarm is left to continue; bring it forward.
+      await page.evaluate(() => chrome.alarms.create("scan", { when: Date.now() + 1000, periodInMinutes: 0.5 }));
+      const url = page.url();
+      const other = await browser.newPage();
+      await page.close();
+      await browser.waitForTarget((item) => item.type() === "service_worker");
+      await new Promise((done) => setTimeout(done, 2500));
+      await other.goto(url);
+      await finished(other);
+      const { videos, lastScan } = await stored(other);
+      assert.equal(lastScan.outcome, "complete");
+      assert.equal(videos.length, 101);
+      assert.equal(videos.find((video) => video.id === "oldsavedone").progress, 33);
+    } finally { await browser.close(); server.close(); }
+  }
+};
+
+if (process.argv[1] === import.meta.filename) {
+  const queue = Object.entries(checks).filter(([name]) => name.includes(process.argv[3] || ""));
+  // Two browsers at a time: more of them slow each other down and time out.
+  await Promise.all([1, 2].map(async () => {
+    for (let next; (next = queue.shift());) {
+      const [name, check] = next;
+      const started = Date.now();
+      try {
+        await check();
+        console.log(`ok    ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+      } catch (error) {
+        console.log(`FAIL  ${name}\n${error.stack}`);
+        process.exitCode = 1;
+      }
+    }
+  }));
+}
