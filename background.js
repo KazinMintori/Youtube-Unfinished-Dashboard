@@ -7,6 +7,9 @@ const SAVE_INTERVAL_MS = 1500;
 const STATUS_INTERVAL_MS = 200;
 const MAX_ATTEMPTS = 7;
 const REQUEST_TIMEOUT_MS = 25000;
+const LONGEST_REPORT = 3600; // Seconds. YouTube ignores reports that cover several hours at once,
+const LONGEST_VIDEO = 86400; // and records no position beyond the first 24 hours of a video.
+const LONGEST_REAL_TIME = 1800; // Songs are short. Longer videos do not need the time to pass.
 
 let scan = null; // The running scan: { startedAt, controller }.
 let refreshing = null;
@@ -198,6 +201,8 @@ async function runScan() {
   const { signal } = controller;
   scan = { startedAt, controller };
   const videos = await library;
+  const { completeScan = 0 } = await chrome.storage.local.get("completeScan");
+  const listed = [...videos.values()].filter((entry) => entry.removedAt === undefined && entry.seen >= completeScan).map((entry) => entry.id);
   const read = new Set();
   let withProgress = false;
   let lastSave = startedAt;
@@ -236,6 +241,9 @@ async function runScan() {
     });
     outcome = signal.aborted ? "stopped" : !read.size ? "empty" : !withProgress ? "noProgress"
       : complete ? "complete" : "incomplete";
+    // Half of the list cannot leave a History between two scans. Rather doubt the scan.
+    const lost = listed.filter((id) => videos.get(id)?.seen < startedAt).length;
+    if (outcome === "complete" && lost > 10 && lost > listed.length / 2) outcome = "incomplete";
   } catch (error) {
     outcome = signal.aborted ? "stopped" : error instanceof ScanError ? error.message
       : error.message === "signedOut" ? "signedOut" : "unreadable";
@@ -337,9 +345,11 @@ async function view(id, signal, inRealTime) {
   // YouTube signs these addresses for each video, and only for videos the account can open.
   const length = watchtime && (Number(new URL(watchtime).searchParams.get("len")) || (await library).get(id)?.duration);
   if (!playback || !length) throw new ScanError("unavailable");
+  if (length > LONGEST_VIDEO) throw new ScanError("tooLong");
+  if (length > LONGEST_REAL_TIME) inRealTime = false;
 
   const session = { ver: 2, cpn: crypto.randomUUID().replaceAll("-", "").slice(0, 16) };
-  const piece = Math.ceil(inRealTime ? Math.min(30, length / 4) : length / 4);
+  const piece = Math.ceil(Math.min(inRealTime ? 30 : LONGEST_REPORT, length / 4));
   const startedAt = Date.now();
   await api.report(playback, { ...session, cmt: 0, rt: 0 });
   for (let from = 0; from < length; from += piece) {

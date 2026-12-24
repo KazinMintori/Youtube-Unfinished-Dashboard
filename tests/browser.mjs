@@ -34,8 +34,10 @@ const stored = (page) => page.evaluate(() => chrome.storage.local.get());
 const finished = (page, timeout = 20000) => page.waitForFunction(async () => !(await chrome.storage.session.get("scan")).scan?.running &&
   document.querySelector("#outcome").textContent, { timeout });
 async function scan(page, timeout) {
+  const before = (await stored(page)).lastScan?.finishedAt ?? 0;
   await page.click("#scan");
-  await page.waitForFunction(() => !document.querySelector("#activity").hidden);
+  // A refused scan can be over before the page is looked at, so wait for its result.
+  await page.waitForFunction(async (last) => (await chrome.storage.local.get("lastScan")).lastScan?.finishedAt > last, { timeout }, before);
   await finished(page, timeout);
 }
 const message = (page, part, timeout = 20000) => page.waitForFunction((wanted) =>
@@ -103,9 +105,33 @@ const checks = {
     } finally { await browser.close(); server.close(); }
   },
 
+  async "a History page that ends early never empties the list"() {
+    // One busy day fills the first page, and YouTube ends that page as if nothing followed.
+    const today = Array.from({ length: 150 }, (_, index) => ({ at: NOW - 60 - index * 20, id: `t${videoId(index).slice(1)}`, progress: 100 }));
+    const history = [...today, ...makeHistory().map((entry) => ({ ...entry, at: entry.at - 86400 }))];
+    const server = await startServer(history, { latency: 60, dropToken: true });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      assert.equal((await stored(page)).lastScan.outcome, "complete");
+      assert.equal((await stored(page)).lastScan.read, 5150);
+      const complete = (await stored(page)).completeScan;
+      const cards = await page.$$eval(".card", (nodes) => nodes.length);
+
+      // Only the newest entries come back, and nothing says that the rest is missing.
+      server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(today);
+      await scan(page);
+      assert.equal((await stored(page)).lastScan.outcome, "incomplete");
+      assert.equal((await stored(page)).completeScan, complete);
+      assert.equal(await page.$$eval(".card", (nodes) => nodes.length), cards);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
   async "a video can be marked as watched, and the list follows YouTube"() {
     const history = makeHistory();
-    Object.assign(history[57], { progress: 98, resumeAt: 0 }); // Stopped in the credits: no position left.
+    Object.assign(history[57], { progress: 98, resumeAt: 0, duration: 42524 }); // Twelve hours, stopped in the credits: no position left.
+    Object.assign(history[207], { duration: 373250, progress: 20, resumeAt: 74650 });
     history[107].membersOnly = true;
     const server = await startServer(history, { latency: 60 });
     const { browser, page } = await launch(server, { headless: true });
@@ -148,6 +174,12 @@ const checks = {
       await page.waitForFunction(() => document.querySelector(".card .title").textContent === "Video 207");
       assert.ok(Date.now() - started < 3000);
       assert.ok(server.posts - posts <= 2, `${server.posts - posts} requests for an update`);
+
+      // YouTube keeps no position beyond 24 hours. Trying would only move the bar back.
+      const reports = server.reports.length;
+      await page.click(".card .finish");
+      await message(page, "only the first 24 hours");
+      assert.equal(server.reports.length, reports);
       assert.deepEqual(server.problems, []);
     } finally { await browser.close(); server.close(); }
   },

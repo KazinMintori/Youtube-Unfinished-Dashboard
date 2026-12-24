@@ -44,7 +44,7 @@ Search by title or channel, and sort by most recently watched, least time left, 
 
 Each card has two buttons:
 
-- **✓ marks the video as watched on YouTube.** The red bar in your YouTube history becomes full. You have five seconds to undo it, and after that the old position is gone. The extension then checks your history and reports success only when the bar there really is full. Most videos take a few seconds. For songs, YouTube counts only time that has really passed, so the extension reports the viewing in the background for the length of the song, and the card shows the time left. You can close the dashboard meanwhile, but not the browser.
+- **✓ marks the video as watched on YouTube.** The red bar in your YouTube history becomes full. You have five seconds to undo it, and after that the old position is gone. The extension then checks your history and reports success only when the bar there really is full. Most videos take a few seconds. For songs, YouTube counts only time that has really passed, so the extension reports the viewing in the background for the length of the song, and the card shows the time left. You can close the dashboard meanwhile, but not the browser. This happens only with videos of up to 30 minutes. Longer ones never have to run in full. Videos longer than 24 hours cannot be marked, because YouTube records only their first 24 hours.
 - **× removes the video from this list** and changes nothing on YouTube. It can be undone from the message that follows, or later from the Removed group.
 
 ![A removed video with the option to undo](docs/images/undo.webp)
@@ -64,7 +64,8 @@ The token turns out to hold nothing but a timestamp: "continue from this moment"
 1. The first page gives the starting token. The rest of the history is cut at three months, six months, one year, two years and so on, back to 2005, because its length is not known in advance.
 2. Twelve requests run at a time. When one stretch is finished, the free slot takes over half of whichever stretch has the most left to read.
 3. Neighbouring stretches overlap by one second, so no entry can fall between them, and duplicates are merged by video ID.
-4. At the end, the scan checks that no stretch stopped before the oldest entry found. If one did, the scan is reported as incomplete.
+4. YouTube sometimes ends a page without a token although older entries follow, for example after a day with many videos. The scan then finds the place to continue from by itself.
+5. At the end, the scan checks that no stretch stopped before the oldest entry found. If one did, the scan is reported as incomplete.
 
 Each request asks only for the fields the dashboard needs, which reduces a page from about 3.2 MB to about 75 KB. Requests that fail are repeated with increasing pauses. If the browser shuts down the extension's background process during a scan, an alarm starts the scan again within about half a minute. If YouTube ever changes its token format, the extension follows YouTube's own tokens one by one, which is slower but still complete.
 

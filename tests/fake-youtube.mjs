@@ -28,7 +28,7 @@ const continuation = (token) => ({ continuationItemRenderer: {
   continuationEndpoint: { continuationCommand: { token } } } });
 
 // history: [{ at, id, progress, ... }], in any order.
-export function fakeYouTube(history, { pageSize = 100, render = lockup, sign = (cursor) => writeCursor(cursor) } = {}) {
+export function fakeYouTube(history, { pageSize = 100, render = lockup, sign = (cursor) => writeCursor(cursor), dropToken = false } = {}) {
   const entries = [...history].sort((a, b) => b.at - a.at);
   const server = { requests: 0, masks: [] };
   server.browse = (body, mask) => {
@@ -48,7 +48,8 @@ export function fakeYouTube(history, { pageSize = 100, render = lockup, sign = (
       sections.at(-1).itemSectionRenderer.contents.push(render(entry, mask));
     }
     sections.forEach((section) => delete section.day);
-    if (index + pageSize < entries.length) {
+    // Seen on the real one: a day that fills the whole page ends without a token.
+    if (index + pageSize < entries.length && !(dropToken && sections.length === 1)) {
       const last = page.at(-1).at;
       const cursor = { seconds: Math.floor(last), nanos: Math.round((last % 1) * 1e9), sections: sections.length };
       const token = sign(cursor);

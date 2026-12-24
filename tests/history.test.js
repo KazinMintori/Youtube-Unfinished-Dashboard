@@ -67,7 +67,7 @@ test("100 random histories are read without missing a single entry", async () =>
 
 test("a long history is read in parallel with little repeated work", async () => {
   const history = Array.from({ length: 30000 }, (_, index) => ({ at: NOW - index * 3000 - 5, id: videoId(index), progress: 50 }));
-  const { seen, peak, server } = await read(history);
+  const { seen, peak, server } = await read(history, { delay: () => 5 });
   assert.equal(seen.size, 30000);
   assert.equal(peak, 12);
   assert.ok(server.requests < 300 * 1.15, `${server.requests} requests for 300 pages`);
@@ -93,7 +93,26 @@ test("an unfamiliar token format falls back to following YouTube's own tokens", 
   assert.equal(complete, true);
 });
 
-test("a chain that YouTube cuts short is reported as incomplete", async () => {
+test("days that fill a page and end without a token do not end the scan", async () => {
+  for (let seed = 1; seed <= 100; seed += 1) {
+    const next = random(seed);
+    const history = [];
+    const pageSize = 40 + Math.floor(next() * 110);
+    const count = Math.floor(next() * 4000);
+    let at = NOW - next() * 3600;
+    for (let index = 0; index < count; index += 1) {
+      history.push({ at, id: videoId(index), progress: 50 });
+      // Crowded days with hundreds of entries among ordinary ones, and long breaks.
+      at -= Math.floor(at / (5 * DAY)) % 2 ? next() * 240 : next() < 0.99 ? next() * 9000 : next() * 200 * DAY;
+    }
+    const { seen, complete, server } = await read(history, { pageSize, dropToken: true });
+    assert.equal(seen.size, history.length, `seed ${seed}`);
+    assert.equal(complete, true, `seed ${seed}`);
+    assert.ok(server.requests < 40 + (count / pageSize) * 5, `seed ${seed}: ${server.requests} requests for ${count} entries`);
+  }
+});
+
+test("stretches in which YouTube sends no tokens are still read", async () => {
   const history = Array.from({ length: 5000 }, (_, index) => ({ at: NOW - index * 9000 - 5, id: videoId(index), progress: 50 }));
   const server = fakeYouTube(history);
   const { browse } = server;
@@ -105,6 +124,19 @@ test("a chain that YouTube cuts short is reported as incomplete", async () => {
       list.continuationItems = list.continuationItems.filter((item) => !item.continuationItemRenderer);
     }
     return json;
+  };
+  const { seen, complete } = await read(history, {}, server);
+  assert.equal(seen.size, 5000);
+  assert.equal(complete, true);
+});
+
+test("a stretch that YouTube leaves empty is reported as incomplete", async () => {
+  const history = Array.from({ length: 5000 }, (_, index) => ({ at: NOW - index * 9000 - 5, id: videoId(index), progress: 50 }));
+  const server = fakeYouTube(history);
+  const { browse } = server;
+  server.browse = (body, mask) => {
+    const cursor = body.continuation && readCursor(body.continuation).seconds;
+    return cursor < NOW - 100 * DAY && cursor > NOW - 160 * DAY ? fakeYouTube([]).browse(body, mask) : browse(body, mask);
   };
   assert.equal((await read(history, {}, server)).complete, false);
 });

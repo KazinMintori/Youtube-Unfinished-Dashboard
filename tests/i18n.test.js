@@ -8,7 +8,7 @@ const languages = ["en", "vi", "es", "ja"];
 const keys = [...new Set([
   ...[...source("dashboard.html").matchAll(/data-t(?:-label)?="(\w+)"/g)].map((match) => match[1]),
   ...[...source("dashboard.js").matchAll(/\bt\([^()"]*"(\w+)"(?:[^()"]*"(\w+)")?/g)].flatMap((match) => [match[1], match[2]]).filter(Boolean),
-  "all", "started", "middle", "ending", "members", "membersNote", "removeOne", "undo", "tryAgain", "stop", "stopTitle", "removeTitle", "putBackTitle", "signedOut", "finishFailed", "finishRefused", "missing", "removed", "missingNote", "removedNote", "firstText", "noMatch", "noneText",
+  "all", "started", "middle", "ending", "members", "membersNote", "removeOne", "undo", "tryAgain", "stop", "stopTitle", "removeTitle", "putBackTitle", "signedOut", "finishFailed", "finishRefused", "finishTooLong", "missing", "removed", "missingNote", "removedNote", "firstText", "noMatch", "noneText",
   "complete", "stopped", "signedOut", "offline", "refused", "unreadable", "empty", "noProgress", "incomplete"
 ])];
 

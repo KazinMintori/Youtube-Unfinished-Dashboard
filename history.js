@@ -185,6 +185,17 @@ export function parsePage(json) {
 // Reading everything
 // ---------------------------------------------------------------------------
 
+const entryIds = (page) => [...page.videos.map((video) => video.id), ...page.shorts];
+
+// Whether `next` starts inside the list `ids` and holds the rest of it.
+function continues(ids, next) {
+  const start = ids.indexOf(next.find((id) => ids.includes(id)));
+  const rest = start < 0 ? [] : ids.slice(start);
+  const found = new Set(next);
+  // Entries can move while the history is being read, so a few may be missing.
+  return rest.length >= 10 && rest.filter((id) => found.has(id)).length >= rest.length * 0.8;
+}
+
 // request(body, fieldMask) resolves to parsed JSON, or rejects with
 // error.badMask = true when YouTube refuses the mask.
 // onPage receives { videos, shorts, from, to }: the page's entries, newest first,
@@ -208,12 +219,54 @@ export async function readHistory({ request, onPage, since = YOUTUBE_FOUNDED, la
     return page;
   }
 
-  const first = await readPage({ browseId: "FEhistory" });
-  const start = first.token ? readCursor(first.token) : null;
-  onPage({ ...first, from: now, to: start?.seconds ?? now });
-  if (!first.token || start?.seconds <= since) return { complete: true, pages: 1 };
-
   let pages = 1;
+
+  // YouTube can end a page without a token although older entries exist, for
+  // example when a single day fills the page. This looks for a page that starts
+  // inside such a page and goes on past its end, and moves the segment there.
+  // Resolves to false when the page really held the oldest entry.
+  async function readPast(page, segment, step) {
+    let ids = entryIds(page);
+    let gap = null; // A page read from this moment leaves entries out.
+    while (ids.length >= 20) { // YouTube never cuts a page this short.
+      const cursor = Math.max(segment.until, Math.floor(gap === null ? segment.at - step : (gap + segment.at) / 2));
+      const next = await readPage({ continuation: writeCursor({ seconds: cursor + 1 }) });
+      const found = entryIds(next);
+      pages += 1;
+      if (segment.at - cursor > 1 && !continues(ids, found)) {
+        gap = cursor;
+        continue;
+      }
+      const seconds = next.token ? readCursor(next.token)?.seconds : undefined;
+      if (next.token && !(seconds <= cursor)) throw new Error("historyLoop");
+      onPage({ ...next, from: cursor, to: seconds ?? cursor });
+      const moved = segment.at - cursor;
+      const older = found.filter((id) => !ids.includes(id)).length;
+      segment.at = seconds ?? cursor;
+      segment.token = next.token;
+      if (next.token) return true;
+      if (cursor <= segment.until) { // The next segment goes on from here.
+        segment.at = segment.until - 1;
+        return true;
+      }
+      if (older) [ids, gap] = [found, null];
+      else if (found.length <= ids.length / 2) return false; // Room to spare, and still nothing older.
+      step = older > found.length / 2 ? moved : moved * 3;
+    }
+    return false;
+  }
+
+  const first = await readPage({ browseId: "FEhistory" });
+  let start = first.token ? readCursor(first.token) : null;
+  onPage({ ...first, from: now, to: start?.seconds ?? now });
+  if (start?.seconds <= since) return { complete: true, pages };
+  if (!first.token) {
+    const segment = { at: Math.floor(now), until: YOUTUBE_FOUNDED };
+    if (since > YOUTUBE_FOUNDED || !await readPast(first, segment, 3600)) return { complete: true, pages };
+    start = { seconds: segment.at };
+    first.token = segment.token;
+  }
+
   if (!start) {
     const used = new Set();
     for (let token = first.token; token;) {
@@ -261,16 +314,16 @@ export async function readHistory({ request, onPage, since = YOUTUBE_FOUNDED, la
   async function advance(segment) {
     // Starting one second late overlaps the neighbour instead of risking a gap.
     const body = { continuation: segment.token || writeCursor({ seconds: segment.at + 1 }) };
-    let page = await readPage(body);
-    const readable = (candidate) => candidate.videos.length + candidate.shorts.length > 0;
-    if (!page.token && readable(page) && segment.until > YOUTUBE_FOUNDED) page = await readPage(body);
+    const page = await readPage(body);
     pages += 1;
     const next = page.token ? readCursor(page.token)?.seconds : segment.at - 1;
     if (page.token && (!(next <= segment.at) || page.token === segment.token)) throw new Error("historyLoop");
     if (page.videos.length && segment.at < oldest.at) oldest = { at: segment.at, id: page.videos.at(-1).id };
     onPage({ ...page, from: segment.at, to: next });
     if (!page.token) {
-      deadEnds.push({ at: segment.at, ids: new Set(page.videos.map((video) => video.id)) });
+      const { at } = segment;
+      if (await readPast(page, segment, segment.span / 2 || 3600)) return segment.at >= segment.until;
+      deadEnds.push({ at, ids: new Set(page.videos.map((video) => video.id)) });
       return false;
     }
     segment.span = Math.max(1, segment.at - next);

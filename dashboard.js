@@ -222,6 +222,7 @@ function announce(before, after) {
     else if (state === "watching") toast(t("finishSlow", { title, time: formatDuration(left) }));
     else if (state === "done") toast(t("finished", { title }));
     else if (reason === "unavailable") toast(t("finishUnavailable"), ["removeOne", () => changeOne(id)]);
+    else if (reason === "tooLong") toast(t("finishTooLong"), ["removeOne", () => changeOne(id)]);
     else if (state === "failed") {
       toast(t(reason === "signedOut" ? "signedOut" : reason === "notRecorded" ? "finishFailed" : "finishRefused"), ["tryAgain", () => finish(id)]);
     } else if (before[id].state === "waiting") $("#toast").hidden = true;
