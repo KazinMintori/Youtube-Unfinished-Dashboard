@@ -23,9 +23,10 @@ const root = path.resolve(__dirname, "..");
       await page.goto("https://www.youtube.com/feed/history");
       await page.evaluate(() => {
         window.__YT_UNFINISHED_ENABLE_TEST_HOOKS__ = true;
-        window.chrome = { runtime: {
-          onMessage: { addListener() {} }, async sendMessage() { return { ok: false }; }
-        } };
+        window.chrome = {
+          storage: { onChanged: { addListener() {} } },
+          runtime: { onMessage: { addListener() {} }, async sendMessage() { return { ok: false }; } }
+        };
         const fragment = document.createDocumentFragment();
         for (let index = 0; index < 5000; index++) {
           const card = document.createElement("ytd-video-renderer");

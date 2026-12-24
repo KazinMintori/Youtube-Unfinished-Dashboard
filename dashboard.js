@@ -4,6 +4,9 @@ const empty = document.querySelector("#empty");
 const summary = document.querySelector("#summary");
 const template = document.querySelector("#cardTemplate");
 const showMore = document.querySelector("#showMore");
+const restoreBackup = document.querySelector("#restoreBackup");
+const backupFile = document.querySelector("#backupFile");
+const restoreStatus = document.querySelector("#restoreStatus");
 let renderLimit = 60;
 let renderTimer;
 function scheduleRender() {
@@ -13,6 +16,25 @@ function scheduleRender() {
 showMore.addEventListener("click", () => {
   renderLimit += 60;
   render();
+});
+restoreBackup.addEventListener("click", () => backupFile.click());
+backupFile.addEventListener("change", async () => {
+  const [file] = backupFile.files;
+  if (!file) return;
+  restoreBackup.disabled = true;
+  try {
+    if (file.size > 20 * 1024 * 1024) throw new Error("backupTooLarge");
+    const backup = JSON.parse(await file.text());
+    const result = await chrome.runtime.sendMessage({ type: "RESTORE_VIDEOS_REQUEST", backup });
+    if (result?.error === "scanActive") restoreStatus.textContent = AppI18n.t("restoreBusy");
+    else if (!result?.ok) throw new Error("restoreFailed");
+    else restoreStatus.textContent = AppI18n.t("restoreDone", { count: result.restored });
+  } catch {
+    restoreStatus.textContent = AppI18n.t("restoreFailed");
+  } finally {
+    restoreBackup.disabled = false;
+    backupFile.value = "";
+  }
 });
 
 function materialize() {
@@ -68,6 +90,11 @@ function render() {
     card.querySelector(".thumbnail").alt = t("thumbnailAlt", { title });
     card.querySelector(".video-title").textContent = title;
     card.querySelector(".channel").textContent = video.channel || t("unknownChannel");
+    if (video.membersOnly === true) {
+      const availability = card.querySelector(".availability");
+      availability.textContent = t("membersOnly");
+      availability.classList.remove("hidden");
+    }
     card.querySelector(".progress-label").textContent = `${Math.round(video.progress)}%`;
     card.querySelector(".progress-fill").style.width = `${video.progress}%`;
     card.querySelector(".remaining").textContent = t("remaining", {
@@ -77,23 +104,14 @@ function render() {
     remove.title = t("remove");
     remove.setAttribute("aria-label", t("remove"));
     remove.addEventListener("click", async () => {
-      state.persisted = state.persisted.filter((item) => item.id !== video.id);
-      if (!state.dismissed.includes(video.id)) state.dismissed.push(video.id);
-      if (state.live?.candidates) {
-        state.live.candidates = state.live.candidates.filter((item) => item.id !== video.id);
+      remove.disabled = true;
+      try {
+        await chrome.runtime.sendMessage({ type: "DISMISS_VIDEO_REQUEST", videoId: video.id });
+      } catch {
+        // Keep showing the stored result if delivery fails so it can be retried.
+      } finally {
+        remove.disabled = false;
       }
-      materialize();
-      const { scanState = {} } = await chrome.storage.local.get("scanState");
-      await chrome.storage.local.set({
-        videos: state.persisted,
-        dismissedIds: state.dismissed,
-        scanState: {
-          ...scanState,
-          unfinished: state.persisted.length,
-          updatedAt: new Date().toISOString()
-        }
-      });
-      render();
     });
     fragment.append(card);
   }

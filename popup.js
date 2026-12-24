@@ -1,6 +1,7 @@
 const $ = (selector) => document.querySelector(selector);
-const scanButton = $("#scan");
+const scanButtons = document.querySelectorAll("[data-scan-mode]");
 const stopButton = $("#stop");
+const focusHistoryButton = $("#focusHistory");
 const statusBox = $("#status");
 
 function statusText(state, lastScanAt) {
@@ -15,12 +16,15 @@ function statusText(state, lastScanAt) {
     recovering: "statusRecovering",
     pausedByBrowser: "statusPaused",
     waitingForNetwork: "statusWaitingNetwork",
+    waitingForHistoryTab: "statusWaitingHistory",
     stopping: "statusStopping",
     saving: "statusSaving",
     completed: "statusCompleted",
     synced: "statusSynced",
     stopped: "statusStopped",
     stalled: "statusStalled",
+    limited: "statusLimited",
+    progressUnavailable: "statusProgressUnavailable",
     interrupted: "statusInterrupted",
     noHistoryAccess: "statusNoAccess",
     pageChanged: "statusPageChanged",
@@ -32,21 +36,35 @@ function statusText(state, lastScanAt) {
 
 async function updateStatus() {
   const { scanState = {}, lastScanAt } = await chrome.storage.local.get(["scanState", "lastScanAt"]);
-  statusBox.textContent = statusText(scanState, lastScanAt);
   const busy = Boolean(scanState.scanning);
-  scanButton.classList.toggle("hidden", busy);
+  const status = statusText(scanState, lastScanAt);
+  statusBox.textContent = !busy && scanState.membersOnly > 0
+    ? `${status} ${AppI18n.t("membersOnlyNotice", { count: scanState.membersOnly })}`
+    : status;
+  scanButtons.forEach((button) => button.classList.toggle("hidden", busy));
+  focusHistoryButton.classList.toggle("hidden", !busy || scanState.phase !== "waitingForHistoryTab");
   stopButton.classList.toggle("hidden", !busy);
   stopButton.disabled = false;
   stopButton.textContent = AppI18n.t(["stopping", "saving"].includes(scanState.phase) ? "forceStop" : "stop");
 }
 
-scanButton.addEventListener("click", async () => {
-  scanButton.disabled = true;
-  statusBox.textContent = AppI18n.t("statusOpening");
-  const result = await chrome.runtime.sendMessage({ type: "START_SCAN_REQUEST" }).catch(() => null);
-  if (!result?.ok) statusBox.textContent = AppI18n.t("statusInterrupted");
-  scanButton.disabled = false;
-  await updateStatus();
+for (const button of scanButtons) {
+  button.addEventListener("click", async () => {
+    scanButtons.forEach((item) => { item.disabled = true; });
+    statusBox.textContent = AppI18n.t("statusOpening");
+    const result = await chrome.runtime.sendMessage({ type: "START_SCAN_REQUEST", mode: button.dataset.scanMode })
+      .catch(() => null);
+    scanButtons.forEach((item) => { item.disabled = false; });
+    await updateStatus();
+    if (!result?.ok) statusBox.textContent = AppI18n.t("statusInterrupted");
+  });
+}
+
+focusHistoryButton.addEventListener("click", async () => {
+  focusHistoryButton.disabled = true;
+  const result = await chrome.runtime.sendMessage({ type: "FOCUS_HISTORY_REQUEST" }).catch(() => null);
+  focusHistoryButton.disabled = false;
+  if (!result?.ok) statusBox.textContent = AppI18n.t("focusHistoryFailed");
 });
 
 stopButton.addEventListener("click", async () => {

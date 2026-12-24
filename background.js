@@ -2,6 +2,8 @@ const HISTORY_URL = "https://www.youtube.com/feed/history";
 const WATCHDOG_ALARM = "youtube-unfinished-watchdog";
 const STOP_HARD_TIMEOUT_MS = 5000;
 const STOP_ALARM = "youtube-unfinished-stop";
+const WATCHDOG_TIMEOUT_MS = 90000;
+const MAX_RECOVERIES = 3;
 let runningIndicator = null;
 let controlQueue = Promise.resolve();
 const serialized = (work) => {
@@ -43,29 +45,49 @@ async function protectTab(tabId, autoDiscardable) {
   try { await chrome.tabs.update(tabId, { autoDiscardable }); } catch {}
 }
 
-async function markRunning(active) {
-  if (runningIndicator === active) return;
+function isHistoryTab(url) {
+  return /^https:\/\/www\.youtube\.com\/feed\/history(?:[?#]|$)/.test(url || "");
+}
+
+async function markRunning(active, waiting = false) {
+  const indicator = !active ? "" : waiting ? "WAIT" : "SCAN";
+  if (runningIndicator === indicator) return;
   // "system" allows the screen to turn off while the requested scan continues.
   try {
-    if (active) chrome.power.requestKeepAwake("system");
+    if (indicator === "SCAN") chrome.power.requestKeepAwake("system");
     else chrome.power.releaseKeepAwake();
   } catch {}
   try {
-    await chrome.action.setBadgeBackgroundColor({ color: "#d91818" });
-    await chrome.action.setBadgeText({ text: active ? "SCAN" : "" });
-    await chrome.action.setTitle({ title: active ? "Unfinished: scanning in background" : "Unfinished YouTube videos" });
+    await chrome.action.setBadgeBackgroundColor({ color: waiting ? "#875100" : "#d91818" });
+    await chrome.action.setBadgeText({ text: indicator });
+    await chrome.action.setTitle({ title: waiting ? "Unfinished: waiting for YouTube History"
+      : active ? "Unfinished: scanning in background" : "Unfinished YouTube videos" });
   } catch {}
-  runningIndicator = active;
+  runningIndicator = indicator;
 }
 
-async function recoverTab(control) {
-  if ((control.recoveries || 0) >= 3) {
-    await forceStop(control, "scannerUnavailable");
+async function waitForActivation(control) {
+  if (control.waitingForActivation) return;
+  const { scanState = {} } = await getStored("scanState");
+  await chrome.storage.local.set({
+    scanControl: { ...control, waitingForActivation: true },
+    scanState: { ...scanState, scanning: true, phase: "waitingForHistoryTab", updatedAt: new Date().toISOString() }
+  });
+  await markRunning(true, true);
+}
+
+async function recoverTab(control, tab) {
+  if ((control.recoveries || 0) >= MAX_RECOVERIES) {
+    if (tab.active === false) await waitForActivation(control);
+    else await finishControl("interrupted", { error: "scannerUnavailable" });
     return;
   }
-  const mode = await chooseMode();
+  const { scanState = {} } = await getStored("scanState");
+  const mode = await chooseMode(control);
   await chrome.storage.local.set({ scanControl: {
     ...control, sessionId: crypto.randomUUID(), mode,
+    waitingForActivation: false,
+    lastProgressScanned: Math.max(control.lastProgressScanned || 0, scanState.scanned || 0),
     recoveries: (control.recoveries || 0) + 1, lastHeartbeatAt: Date.now()
   } });
   await markRunning(true);
@@ -96,7 +118,8 @@ async function commitLiveFallback() {
   });
 }
 
-async function chooseMode() {
+async function chooseMode(control) {
+  if (control.mode === "recent") return "recent";
   const { scanRecoveryCheckpoint, scanCompletedMarker } = await getStored(
     "scanRecoveryCheckpoint",
     "scanCompletedMarker"
@@ -122,7 +145,26 @@ async function finishControl(reason, details = {}) {
   await patchState({ scanning: false, phase: reason, reason, ...details });
 }
 
-async function startInTab(tab, mode = "fresh") {
+async function launchScanner(tab, control, reloadHistory = false) {
+  if (tab.status !== "complete") return true;
+  if (!reloadHistory) {
+    const response = await sendToTab(tab.id, {
+      type: "START_SCAN",
+      sessionId: control.sessionId,
+      mode: control.mode
+    });
+    if (response?.ok) return true;
+  }
+  try {
+    await chrome.tabs.reload(tab.id);
+    return true;
+  } catch {
+    await finishControl("interrupted", { error: "scannerUnavailable" });
+    return false;
+  }
+}
+
+async function startInTab(tab, mode, reloadHistory = false) {
   const control = {
     active: true,
     tabId: tab.id,
@@ -136,7 +178,7 @@ async function startInTab(tab, mode = "fresh") {
   await chrome.storage.local.set({ scanControl: control });
   await patchState({
     scanning: true,
-    phase: tab.status === "complete" ? "starting" : "openingHistory",
+    phase: tab.status === "complete" && !reloadHistory ? "starting" : "openingHistory",
     reason: null,
     error: null,
     progressReadFailed: false
@@ -145,44 +187,46 @@ async function startInTab(tab, mode = "fresh") {
   await markRunning(true);
   await chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: 0.5 });
 
-  if (tab.status === "complete") {
-    const response = await sendToTab(tab.id, {
-      type: "START_SCAN",
-      sessionId: control.sessionId,
-      mode
-    });
-    if (!response?.ok) await chrome.tabs.reload(tab.id);
-  }
-  return { ok: true, mode };
+  if (await launchScanner(tab, control, reloadHistory)) return { ok: true, mode };
+  return { ok: false, error: "scannerUnavailable" };
 }
 
-async function beginScan() {
+async function beginScan(requestedMode) {
   const current = await getControl();
-  if (current?.active) {
-    const response = await sendToTab(current.tabId, { type: "SCAN_PULSE", sessionId: current.sessionId });
-    if (response?.scanning !== false && response) return { ok: true, alreadyRunning: true };
-    await forceStop(current, "scannerUnavailable");
-  }
+  if (current?.active) return { ok: true, alreadyRunning: true };
 
-  // A user-initiated scan is always a complete scan from the top. Dismissed IDs
-  // only hide cards for the current scan; clearing them here lets a later scan
-  // rediscover videos that are still unfinished.
+  const mode = requestedMode === "recent" ? "recent" : "fresh";
+  // Dismissals only apply to the current scan. A full scan also starts a new
+  // completed-history marker once it reaches the bottom.
   await chrome.storage.local.set({
     dismissedIds: [],
     scanRecoveryCheckpoint: null,
-    scanCompletedMarker: null,
+    ...(mode === "fresh" ? { scanCompletedMarker: null } : {}),
     scanLiveResults: null
   });
 
   const tabs = await chrome.tabs.query({ url: `${HISTORY_URL}*` });
-  let tab = tabs.find((item) => !item.discarded) || tabs[0];
-  if (!tab) tab = await chrome.tabs.create({ url: HISTORY_URL, active: true });
-  else if (tab.discarded) {
+  const historyTabs = tabs.filter((item) => isHistoryTab(item.pendingUrl || item.url));
+  let tab = historyTabs.find((item) => !item.discarded) || historyTabs[0];
+  if (!tab) return startInTab(await chrome.tabs.create({ url: HISTORY_URL, active: false }), mode);
+  if (tab.discarded) {
     await chrome.tabs.reload(tab.id);
     tab = await chrome.tabs.get(tab.id);
   }
-  if (tab.url !== HISTORY_URL) tab = await chrome.tabs.update(tab.id, { url: HISTORY_URL });
-  return startInTab(tab, "fresh");
+  if ((tab.pendingUrl || tab.url) !== HISTORY_URL) tab = await chrome.tabs.update(tab.id, { url: HISTORY_URL });
+  // A History tab from a full scan can still hold thousands of loaded cards.
+  return startInTab(tab, mode, mode === "recent");
+}
+
+async function focusHistory() {
+  const control = await getControl();
+  if (!control?.active || control.stopRequestedAt) return { ok: false };
+  const tab = await chrome.tabs.get(control.tabId).catch(() => null);
+  if (!tab || !isHistoryTab(tab.pendingUrl || tab.url)) return { ok: false };
+  await chrome.tabs.update(tab.id, { active: true });
+  if (Number.isInteger(tab.windowId)) await chrome.windows.update(tab.windowId, { focused: true });
+  if (control.waitingForActivation) await recoverTab({ ...control, recoveries: 0 }, { ...tab, active: true });
+  return { ok: true };
 }
 
 async function stopScan() {
@@ -252,6 +296,63 @@ async function resetExtension() {
   return { ok: true };
 }
 
+function libraryCounts(videos) {
+  return { unfinished: videos.length, membersOnly: videos.filter((video) => video.membersOnly === true).length };
+}
+
+async function dismissVideo(videoId) {
+  if (typeof videoId !== "string" || !videoId) return { ok: false };
+
+  const { videos = [], dismissedIds = [], scanState = {} } = await getStored("videos", "dismissedIds", "scanState");
+  const dismissed = new Set(dismissedIds);
+  dismissed.add(videoId);
+  const remaining = videos.filter((video) => !dismissed.has(video.id));
+  await chrome.storage.local.set({
+    videos: remaining,
+    dismissedIds: [...dismissed],
+    scanState: { ...scanState, ...libraryCounts(remaining), updatedAt: new Date().toISOString() }
+  });
+  return { ok: true };
+}
+
+async function restoreVideos(backup) {
+  const control = await getControl();
+  if (control?.active) return { ok: false, error: "scanActive" };
+  if (backup?.format !== "youtube-unfinished-dashboard" || backup.version !== 1 ||
+      !Array.isArray(backup.videos) || backup.videos.length > 50000) return { ok: false };
+
+  const { videos = [], dismissedIds = [], scanState = {} } = await getStored("videos", "dismissedIds", "scanState");
+  const merged = new Map(videos.map((video) => [video.id, video]));
+  const dismissed = new Set(dismissedIds);
+  for (const video of backup.videos) {
+    if (typeof video?.id !== "string" || !/^[\w-]{11}$/.test(video.id) ||
+        typeof video.title !== "string" || !Number.isFinite(video.progress) ||
+        video.progress <= 0 || video.progress >= 100) return { ok: false };
+    if (merged.has(video.id) || dismissed.has(video.id)) continue;
+    const id = video.id;
+    merged.set(id, {
+      id, title: video.title.slice(0, 1000),
+      channel: typeof video.channel === "string" ? video.channel.slice(0, 300) : "",
+      url: video.url === `https://www.youtube.com/shorts/${id}`
+        ? video.url : `https://www.youtube.com/watch?v=${id}`,
+      thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      progress: video.progress,
+      ...(video.membersOnly === true ? { membersOnly: true } : {}),
+      discoveredAt: typeof video.discoveredAt === "string" && Number.isFinite(Date.parse(video.discoveredAt))
+        ? new Date(video.discoveredAt).toISOString() : ""
+    });
+  }
+  const restored = merged.size - videos.length;
+  if (restored > 0) {
+    const updated = [...merged.values()];
+    await chrome.storage.local.set({
+      videos: updated,
+      scanState: { ...scanState, ...libraryCounts(updated), updatedAt: new Date().toISOString() }
+    });
+  }
+  return { ok: true, restored };
+}
+
 async function recoverPersistedScan() {
   const control = await getControl();
   if (!control?.active) return;
@@ -261,18 +362,18 @@ async function recoverPersistedScan() {
   }
   let tab;
   try { tab = await chrome.tabs.get(control.tabId); } catch {}
-  if (!tab) {
+  if (!isHistoryTab(tab?.pendingUrl || tab?.url)) {
     const tabs = await chrome.tabs.query({ url: `${HISTORY_URL}*` });
-    tab = tabs[0] || await chrome.tabs.create({ url: HISTORY_URL, active: false });
+    tab = tabs.find((item) => isHistoryTab(item.pendingUrl || item.url)) ||
+      await chrome.tabs.create({ url: HISTORY_URL, active: false });
   }
-  if (!tab.url?.startsWith(HISTORY_URL)) {
-    tab = await chrome.tabs.update(tab.id, { url: HISTORY_URL });
-  }
-  const recoveredMode = await chooseMode();
+  const recoveredMode = await chooseMode(control);
   const recovered = {
     ...control,
     tabId: tab.id,
     mode: recoveredMode,
+    waitingForActivation: false,
+    previousAutoDiscardable: tab.id === control.tabId ? control.previousAutoDiscardable : tab.autoDiscardable !== false,
     stopRequestedAt: null,
     lastHeartbeatAt: Date.now()
   };
@@ -280,14 +381,7 @@ async function recoverPersistedScan() {
   await protectTab(tab.id, false);
   await markRunning(true);
   await chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: 0.5 });
-  if (tab.status === "complete") {
-    const response = await sendToTab(tab.id, {
-      type: "START_SCAN",
-      sessionId: recovered.sessionId,
-      mode: recoveredMode
-    });
-    if (!response?.ok) await chrome.tabs.reload(tab.id);
-  }
+  await launchScanner(tab, recovered, recoveredMode === "recent");
 }
 
 chrome.runtime.onInstalled.addListener(() => serialized(async () => {
@@ -337,28 +431,51 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     };
     owner().then((valid) => {
       if (!valid) { sendResponse({ ok: false, cancelled: true }); return; }
-      const delay = Math.max(0, Math.min(2000, Number(message.delayMs) || 0));
+      const delay = Math.max(0, Math.min(2400, Number(message.delayMs) || 0));
       setTimeout(() => {
         owner().then((valid) => sendResponse(valid ? { ok: true } : { ok: false, cancelled: true }))
-          .catch(() => sendResponse({ ok: false, cancelled: true }));
+          .catch(() => sendResponse({ ok: false }));
       }, delay);
-    }).catch(() => sendResponse({ ok: false, cancelled: true }));
+    }).catch(() => sendResponse({ ok: false }));
     return true;
   }
   serialized(async () => {
-    if (message?.type === "START_SCAN_REQUEST") sendResponse(await beginScan());
+    if (message?.type === "START_SCAN_REQUEST") sendResponse(await beginScan(message.mode));
     else if (message?.type === "STOP_SCAN_REQUEST") sendResponse(await stopScan());
+    else if (message?.type === "FOCUS_HISTORY_REQUEST") sendResponse(await focusHistory());
     else if (message?.type === "RESET_EXTENSION_REQUEST") sendResponse(await resetExtension());
+    else if (message?.type === "DISMISS_VIDEO_REQUEST") sendResponse(await dismissVideo(message.videoId));
+    else if (message?.type === "RESTORE_VIDEOS_REQUEST") sendResponse(await restoreVideos(message.backup));
     else if (message?.type === "SCAN_STORE_REQUEST") {
-      const control = await getControl();
+      const { scanControl: control, dismissedIds = [], scanState: currentState = {} } =
+        await getStored("scanControl", "dismissedIds", "scanState");
       const allowed = new Set(["videos", "scanState", "scanLiveResults", "scanRecoveryCheckpoint", "scanCompletedMarker", "lastScanAt"]);
       if (!control?.active || control.sessionId !== message.sessionId || sender.tab?.id !== control.tabId ||
           !message.values || Object.keys(message.values).some((key) => !allowed.has(key))) {
         sendResponse({ ok: false, cancelled: true });
         return;
       }
-      await chrome.storage.local.set(message.values);
-      sendResponse({ ok: true });
+      const values = { ...message.values };
+      if (values.scanState && typeof currentState.membersOnly === "number") {
+        values.scanState = { ...values.scanState, membersOnly: currentState.membersOnly };
+      }
+      if (control.stopRequestedAt && values.scanState?.scanning && values.scanState.phase !== "saving") {
+        values.scanState = { ...values.scanState, phase: "stopping" };
+      }
+      if (Array.isArray(values.videos)) {
+        if (dismissedIds.length) {
+          const dismissed = new Set(dismissedIds);
+          values.videos = values.videos.filter((video) => !dismissed.has(video.id));
+        }
+        values.scanState = { ...(values.scanState || currentState), ...libraryCounts(values.videos) };
+      }
+      await chrome.storage.local.set(values);
+      if (values.scanState?.scanning === false && values.scanLiveResults?.active === false) {
+        await finishControl(values.scanState.reason || "interrupted");
+      } else if (values.scanState?.scanning) {
+        await markRunning(true, values.scanState.phase === "waitingForHistoryTab");
+      }
+      sendResponse(Array.isArray(values.videos) ? { ok: true, unfinished: values.videos.length } : { ok: true });
     }
     else if (message?.type === "SCANNER_READY") {
       const control = await getControl();
@@ -371,8 +488,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     } else if (message?.type === "SCAN_HEARTBEAT") {
       const control = await getControl();
       if (control?.active && control.sessionId === message.sessionId && sender.tab?.id === control.tabId) {
+        const advanced = Number.isSafeInteger(message.scanned) && message.scanned > (control.lastProgressScanned || 0);
         await chrome.storage.local.set({
-          scanControl: { ...control, lastHeartbeatAt: Date.now() }
+          scanControl: { ...control, lastHeartbeatAt: Date.now(),
+            ...(advanced ? { lastProgressScanned: message.scanned, recoveries: 0 } : {}) }
         });
       }
       sendResponse({ ok: true });
@@ -388,15 +507,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => serialized(async () => {
-  const control = await getControl();
+  const { scanControl: control, scanState = {} } = await getStored("scanControl", "scanState");
   if (!control?.active || control.tabId !== tabId) return;
-  if (changeInfo.url && !changeInfo.url.startsWith(HISTORY_URL)) {
+  if (changeInfo.url && !isHistoryTab(changeInfo.url)) {
     await finishControl("pageChanged", { error: "historyTabNavigatedAway" });
     return;
   }
   if (changeInfo.frozen === true) {
     if (control.stopRequestedAt) await forceStop(control, "stopTimeout");
-    else await recoverTab(control);
+    else if (scanState.phase !== "waitingForHistoryTab") await patchState({ phase: "pausedByBrowser" });
     return;
   }
   if (control.stopRequestedAt) {
@@ -406,11 +525,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => serialized(async (
     await protectTab(tabId, false);
     return;
   }
-  if (changeInfo.frozen === false && tab.url?.startsWith(HISTORY_URL)) {
-    await patchState({ scanning: true, phase: "recovering" });
-    await sendToTab(tabId, { type: "WAKE_SCAN", sessionId: control.sessionId });
-  }
-  if (changeInfo.status === "complete" && tab.url?.startsWith(HISTORY_URL)) {
+  if (changeInfo.status === "complete" && isHistoryTab(tab.url)) {
     await sendToTab(tabId, {
       type: "START_SCAN",
       sessionId: control.sessionId,
@@ -420,14 +535,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => serialized(async (
 }).catch(console.error));
 
 chrome.tabs.onActivated.addListener(({ tabId }) => serialized(async () => {
-  const control = await getControl();
-  if (control?.active) {
-    await markRunning(true);
-    await protectTab(control.tabId, false);
-  }
-  if (control?.active && control.tabId === tabId) {
-    await patchState({ scanning: true, phase: "recovering" });
-    await sendToTab(tabId, { type: "WAKE_SCAN", sessionId: control.sessionId });
+  const { scanControl: control, scanState = {} } = await getStored("scanControl", "scanState");
+  if (!control?.active || control.stopRequestedAt) return;
+  await protectTab(control.tabId, false);
+  if (control.tabId === tabId && control.waitingForActivation) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (isHistoryTab(tab?.pendingUrl || tab?.url)) await recoverTab({ ...control, recoveries: 0 }, tab);
+  } else {
+    await markRunning(true, scanState.phase === "waitingForHistoryTab");
   }
 }).catch(console.error));
 
@@ -445,7 +560,7 @@ chrome.alarms.onAlarm.addListener((alarm) => serialized(async () => {
     return;
   }
   if (alarm.name !== WATCHDOG_ALARM) return;
-  const control = await getControl();
+  const { scanControl: control, scanState = {} } = await getStored("scanControl", "scanState");
   if (!control?.active) {
     await markRunning(false);
     await chrome.alarms.clear(WATCHDOG_ALARM);
@@ -457,7 +572,7 @@ chrome.alarms.onAlarm.addListener((alarm) => serialized(async () => {
     await finishControl("tabClosed", { error: "historyTabClosed" });
     return;
   }
-  if (!tab.url?.startsWith(HISTORY_URL)) {
+  if (!isHistoryTab(tab.pendingUrl || tab.url)) {
     await finishControl("pageChanged", { error: "historyTabNavigatedAway" });
     return;
   }
@@ -473,40 +588,43 @@ chrome.alarms.onAlarm.addListener((alarm) => serialized(async () => {
     return;
   }
 
-  if (tab.frozen) {
-    await recoverTab(control);
+  if (control.waitingForActivation) return;
+  const waiting = scanState.phase === "waitingForHistoryTab";
+  if (waiting && tab.active === false && !tab.discarded) return;
+  if (tab.frozen || tab.discarded) {
+    await recoverTab(control, tab);
     return;
   }
-  await markRunning(true);
+  await markRunning(true, waiting);
   if (tab.autoDiscardable !== false) await protectTab(control.tabId, false);
 
   const staleFor = Date.now() - Number(control.lastHeartbeatAt || 0);
-  if (staleFor > 90000 && control.recoveries >= 3) {
-    await forceStop(control, "scannerUnavailable");
-    return;
-  }
-  if (tab.discarded || staleFor > 90000) {
-    await recoverTab(control);
+  if (!waiting && staleFor > WATCHDOG_TIMEOUT_MS) {
+    await recoverTab(control, tab);
     return;
   }
   const response = await sendToTab(control.tabId, { type: "SCAN_PULSE", sessionId: control.sessionId });
   if (response?.scanning === false && tab.status === "complete") {
-    const restarted = await sendToTab(control.tabId, {
-      type: "START_SCAN", sessionId: control.sessionId, mode: await chooseMode()
-    });
-    if (!restarted?.ok) await forceStop(control, "scannerUnavailable");
+    await recoverTab(control, tab);
+  } else if (waiting && !response && staleFor > WATCHDOG_TIMEOUT_MS) {
+    await recoverTab(control, tab);
   }
 }).catch(console.error));
 
 // An MV3 worker can restart without onStartup firing. Restore the active mark
 // and tab protection from durable state without starting a second scan loop.
 serialized(async () => {
-  const control = await getControl();
+  const { scanControl: control, scanState = {}, scanLiveResults } = await getStored("scanControl", "scanState", "scanLiveResults");
+  if (control?.active && scanState.scanning === false && scanLiveResults?.active === false &&
+      scanLiveResults.sessionId === control.sessionId) {
+    await finishControl(scanState.reason || "interrupted");
+    return;
+  }
   if (control?.active && control.stopRequestedAt) {
     await forceStop(control, "stopTimeout");
     return;
   }
-  await markRunning(Boolean(control?.active));
+  await markRunning(Boolean(control?.active), scanState.phase === "waitingForHistoryTab");
   if (control?.active) {
     await protectTab(control.tabId, false);
     await chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: 0.5 });

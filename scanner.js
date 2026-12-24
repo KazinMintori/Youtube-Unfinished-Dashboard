@@ -9,9 +9,15 @@
     "yt-lockup-view-model",
     "ytd-compact-video-renderer"
   ].join(",");
-  // Restore the original scan cadence while retaining cancellation/protection.
+  const CONTINUATION_SELECTOR = "ytd-continuation-item-renderer, yt-continuation-item-view-model";
+  const VIDEO_LINK_SELECTOR = "a[href*='/watch?'][href*='v='], a[href*='/shorts/']";
+  const MEMBERSHIP_BADGE_SELECTOR = ".badge-style-type-members-only, badge-shape, yt-badge-shape, yt-badge-view-model";
+  const MEMBERS_ONLY_LABEL = /^(members[- ]only|chỉ dành cho hội viên|s[oó]lo para miembros(?: del canal)?|メンバー限定)$/iu;
   const CHECKPOINT_INTERVAL_MS = 4000;
   const LIVE_INTERVAL_MS = 1500;
+  const RECENT_SETTLE_MS = 650;
+  const BACKGROUND_STALL_MS = 30000;
+  const FOREGROUND_STALL_MS = 90000;
   const MAX_SEEN_IDS = 50000;
   const ANCHOR_COUNT = 30;
 
@@ -22,6 +28,7 @@
   let mode = "fresh";
   let candidates = new Map();
   let seenIds = new Set();
+  let unknownProgressIds = new Set();
   let baselineIds = new Set();
   let headAnchorIds = [];
   let cursorAnchorIds = [];
@@ -31,6 +38,7 @@
   let scrolls = 0;
   let noNewRounds = 0;
   let mutationEpoch = 0;
+  let collectedEpoch = -1;
   let observer = null;
   let lastCheckpointAt = 0;
   let lastLiveAt = 0;
@@ -42,9 +50,14 @@
   let revoked = false;
   let lastProgressAt = 0;
   let publishedCount = 0;
+  let mostCardsLoaded = 0;
   let progressDetected = false;
   let writeQueue = Promise.resolve();
   let releaseScanLock = null;
+  let wakeHistoryWait = null;
+  let wakeMutationWait = null;
+  let savedVideoIds = new Set();
+  let continuationClicks = new WeakMap();
 
   function releaseProtection() {
     releaseScanLock?.();
@@ -73,19 +86,26 @@
   function store(values) {
     const result = writeQueue.then(async () => {
       if (revoked) throw new ScanCancelled();
-      const response = await chrome.runtime.sendMessage({ type: "SCAN_STORE_REQUEST", sessionId, values });
+      const request = { type: "SCAN_STORE_REQUEST", sessionId, values };
+      const response = await chrome.runtime.sendMessage(request).catch(async () => {
+        await assertOwner();
+        return chrome.runtime.sendMessage(request);
+      });
       if (response?.cancelled) throw new ScanCancelled();
       if (!response?.ok) throw new Error(response?.error || "storageWriteFailed");
+      return response;
     });
     writeQueue = result.catch(() => {});
     return result;
   }
 
   const sleep = async (ms) => {
-    if (document.hidden && sessionId) {
-      const response = await chrome.runtime.sendMessage({ type: "SCAN_WAIT_REQUEST", sessionId, delayMs: ms });
-      if (!response?.ok) throw new ScanCancelled();
-      return;
+    if (sessionId) {
+      const response = await chrome.runtime.sendMessage({ type: "SCAN_WAIT_REQUEST", sessionId, delayMs: ms })
+        .catch(() => null);
+      if (response?.cancelled) throw new ScanCancelled();
+      if (response?.ok) return;
+      await assertOwner();
     }
     await new Promise((resolve) => setTimeout(resolve, ms));
   };
@@ -159,7 +179,10 @@
     );
     const label = labelled?.getAttribute("aria-label") || overlay?.getAttribute("aria-label") || "";
     const match = label.match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
-    if (match) return parseProgress(match[1]);
+    if (match) {
+      const progress = parseProgress(match[1]);
+      if (progress > 0) return progress;
+    }
 
     for (const node of nodes) {
       const rect = node.getBoundingClientRect();
@@ -179,15 +202,28 @@
     const watched = [overlay, ...card.querySelectorAll("ytd-thumbnail-overlay-playback-status-renderer")]
       .filter(Boolean)
       .some((node) => /^(watched|đã xem|visto|視聴済み)$/i.test((node.textContent || "").trim()));
-    return watched ? 100 : 0;
+    return watched ? 100 : null;
+  }
+
+  function isMembersOnly(card) {
+    return Array.from(card.querySelectorAll(MEMBERSHIP_BADGE_SELECTOR)).some((badge) =>
+      badge.matches(".badge-style-type-members-only") ||
+      [badge.getAttribute("aria-label"), badge.textContent].some((label) => MEMBERS_ONLY_LABEL.test(label?.trim() || ""))
+    );
   }
 
   function readCard(card) {
-    const links = Array.from(card.querySelectorAll("a[href*='/watch?v='], a[href*='/shorts/']"));
+    const membersOnly = isMembersOnly(card);
+    const links = Array.from(card.querySelectorAll(VIDEO_LINK_SELECTOR));
     const titleLink = links.find((link) =>
       link.matches("#video-title, #video-title-link, h3 a, .yt-lockup-metadata-view-model__title")
     ) || links[0];
-    const info = videoInfoFromUrl(titleLink?.href || titleLink?.getAttribute("href"));
+    let info = videoInfoFromUrl(titleLink?.href || titleLink?.getAttribute("href"));
+    if (!info && membersOnly) {
+      // Modern lockups can expose the video ID even when the link is disabled.
+      const id = /(?:^|\s)content-id-([\w-]{11})(?:\s|$)/.exec(card.className)?.[1];
+      if (id) info = videoInfoFromUrl(`/watch?v=${id}`);
+    }
     if (!info) return null;
 
     const titleElement = card.querySelector(
@@ -200,8 +236,11 @@
     const image = card.querySelector(
       "img.yt-core-image, img#img, ytd-thumbnail img, yt-thumbnail-view-model img, img"
     );
-    let progress = 0;
-    try { progress = Math.round(progressFromCard(card) * 10) / 10; } catch {}
+    let progress = null;
+    try {
+      const reading = progressFromCard(card);
+      if (reading !== null) progress = Math.round(reading * 10) / 10;
+    } catch {}
 
     return {
       ...info,
@@ -213,6 +252,7 @@
       channel: (channelLink?.textContent || "").trim(),
       thumbnail: image?.currentSrc || image?.src || `https://i.ytimg.com/vi/${info.id}/hqdefault.jpg`,
       progress,
+      membersOnly,
       discoveredAt: new Date().toISOString()
     };
   }
@@ -225,11 +265,13 @@
       channel: video.channel,
       thumbnail: video.thumbnail,
       progress: video.progress,
+      ...(video.membersOnly ? { membersOnly: true } : {}),
       discoveredAt: video.discoveredAt
     };
   }
 
   async function collectVisible() {
+    collectedEpoch = mutationEpoch;
     let added = 0;
     const visibleIds = [];
     let sliceStartedAt = Date.now();
@@ -243,16 +285,19 @@
         sliceStartedAt = Date.now();
         if (stopRequested) break;
       }
+      const cached = cardCache.get(card);
+      if (cached && !dirtyCards.has(card)) {
+        visibleIds.push(cached.id);
+        continue;
+      }
       // Rich item wrappers contain the actual card; reading both is redundant.
       if (card.matches("ytd-rich-item-renderer") && card.querySelector(CARD_SELECTOR)) continue;
       let video;
       try {
-        video = cardCache.get(card);
-        if (!video || dirtyCards.has(card)) {
-          video = readCard(card);
-          if (video) cardCache.set(card, video);
-          dirtyCards.delete(card);
-        }
+        video = readCard(card);
+        if (video) cardCache.set(card, video);
+        else cardCache.delete(card);
+        dirtyCards.delete(card);
       } catch { continue; }
       if (!video) continue;
       visibleIds.push(video.id);
@@ -260,50 +305,60 @@
         headAnchorIds.push(video.id);
       }
       if (baselineIds.has(video.id)) headOverlapFound = true;
-      if (!seenIds.has(video.id)) {
+      const firstSeen = !seenIds.has(video.id);
+      if (firstSeen) {
         seenIds.add(video.id);
         totalScanned += 1;
         added += 1;
-        liveDirty = true;
       }
-      if (video.progress > 0) progressDetected = true;
-      if (video.progress <= 0 || video.progress >= 100) {
-        if (candidates.delete(video.id)) liveDirty = true;
-        continue;
+      // The thumbnail can arrive before YouTube adds its progress indicator.
+      // Keep a previous reading until a new, readable value replaces it.
+      const previous = candidates.get(video.id);
+      if (video.progress === null) {
+        if (firstSeen) unknownProgressIds.add(video.id);
+        if (!video.membersOnly || (!previous && !savedVideoIds.has(video.id))) continue;
+        if (previous && previous.progress !== null) video = { ...previous, membersOnly: true };
+      } else {
+        const becameReadable = unknownProgressIds.delete(video.id);
+        progressDetected = true;
+        if (!video.membersOnly && (video.progress <= 0 || video.progress >= 100)) {
+          if (candidates.delete(video.id) || ((firstSeen || becameReadable) && savedVideoIds.has(video.id))) {
+            liveDirty = true;
+          }
+          continue;
+        }
       }
       const compact = compactVideo(video);
-      const previous = candidates.get(video.id);
-      if (!previous || compact.progress !== previous.progress || compact.title !== previous.title) {
+      if (!previous || compact.progress !== previous.progress || compact.title !== previous.title ||
+          compact.membersOnly !== previous.membersOnly) {
         candidates.set(video.id, compact);
         liveDirty = true;
       }
     }
-    if (added > 0) lastProgressAt = Date.now();
+    if (added > 0 || visibleIds.length > mostCardsLoaded) lastProgressAt = Date.now();
+    mostCardsLoaded = Math.max(mostCardsLoaded, visibleIds.length);
     cursorAnchorIds = visibleIds.slice(-ANCHOR_COUNT);
     return added;
   }
 
-  function mergeResults(existing, current, min, max, dismissedIds = [], observedIds = []) {
+  function mergeResults(existing, current, min, max, dismissedIds = [], observedIds = [], unknownIds = new Set()) {
     const dismissed = new Set(dismissedIds);
     const merged = new Map(
       existing.filter((video) => !dismissed.has(video.id)).map((video) => [video.id, video])
     );
-    // Remove the stale snapshot for every card inspected in this scan. Only
-    // videos that still satisfy the unfinished range are added back below.
-    // Unseen history remains untouched when a scan stops partway through.
-    for (const id of observedIds) merged.delete(id);
-    current
-      .filter((video) => video.progress >= min && video.progress <= max && !dismissed.has(video.id))
-      .forEach((video) => merged.set(video.id, video));
+    const currentIds = new Set();
+    for (const video of current) {
+      currentIds.add(video.id);
+      if (dismissed.has(video.id)) continue;
+      const previous = merged.get(video.id);
+      if (video.progress >= min && video.progress <= max) merged.set(video.id, video);
+      else if (video.membersOnly && previous) merged.set(video.id, { ...previous, membersOnly: true });
+      else merged.delete(video.id);
+    }
+    for (const id of observedIds) {
+      if (!unknownIds.has(id) && !currentIds.has(id)) merged.delete(id);
+    }
     return Array.from(merged.values());
-  }
-
-  function finalizeResults(existing, current, min, max, dismissedIds, reason, observedIds = []) {
-    // Only a scan that reached the bottom is authoritative. Replacing its old
-    // results removes videos that are now complete, while partial scans still
-    // merge so stopping or an interruption cannot discard unseen history.
-    const baseline = reason === "completed" ? [] : existing;
-    return mergeResults(baseline, current, min, max, dismissedIds, observedIds);
   }
 
   function buildCheckpoint() {
@@ -318,7 +373,9 @@
       headAnchorIds: headAnchorIds.slice(0, ANCHOR_COUNT),
       cursorAnchorIds: cursorAnchorIds.slice(-ANCHOR_COUNT),
       candidateIds: Array.from(candidates.keys()),
-      seenIds: Array.from(seenIds).slice(-MAX_SEEN_IDS)
+      seenIds: Array.from(seenIds).slice(-MAX_SEEN_IDS),
+      unknownProgressIds: Array.from(unknownProgressIds).slice(-MAX_SEEN_IDS),
+      progressDetected
     };
   }
 
@@ -332,10 +389,9 @@
     const min = Number(settings.minProgress) || 1;
     const max = Number(settings.maxProgress) || 97;
     const current = Array.from(candidates.values());
-    const durableVideos = mergeResults(existing, current, min, max, dismissedIds, seenIds);
-    publishedCount = durableVideos.length;
+    const durableVideos = mergeResults(existing, current, min, max, dismissedIds, seenIds, unknownProgressIds);
     const nextRevision = liveRevision + 1;
-    await store({
+    const result = await store({
       videos: durableVideos,
       scanLiveResults: {
         active: true,
@@ -347,6 +403,8 @@
         updatedAt: new Date().toISOString()
       }
     });
+    publishedCount = result.unfinished ?? durableVideos.length;
+    savedVideoIds = new Set(durableVideos.map((video) => video.id));
     liveDirty = false;
     lastLiveAt = Date.now();
     liveRevision = nextRevision;
@@ -362,6 +420,7 @@
     } catch {
       await assertOwner();
       checkpoint.seenIds = cursorAnchorIds.slice(-ANCHOR_COUNT);
+      checkpoint.unknownProgressIds = checkpoint.seenIds.filter((id) => unknownProgressIds.has(id));
       await store({ scanRecoveryCheckpoint: checkpoint });
     }
   }
@@ -381,7 +440,7 @@
     await store({ scanState: state });
     if (Date.now() - lastHeartbeatAt > 4000) {
       lastHeartbeatAt = Date.now();
-      chrome.runtime.sendMessage({ type: "SCAN_HEARTBEAT", sessionId }).catch(() => {});
+      chrome.runtime.sendMessage({ type: "SCAN_HEARTBEAT", sessionId, scanned: totalScanned }).catch(() => {});
     }
   }
 
@@ -393,29 +452,49 @@
   }
 
   async function waitForMutation(epoch, timeoutMs = 2400) {
-    const started = Date.now();
-    while (!stopRequested && mutationEpoch === epoch && Date.now() - started < timeoutMs) {
-      await sleep(document.hidden ? 500 : 200);
+    if (!stopRequested && mutationEpoch === epoch) {
+      try {
+        const changed = new Promise((resolve) => { wakeMutationWait = resolve; });
+        await Promise.race([changed, sleep(timeoutMs)]);
+      } finally {
+        wakeMutationWait = null;
+      }
     }
-    // Original cadence: collect soon after a mutation, without a one-second
-    // floor. Loading/continuation checks still prevent premature completion.
-    if (!stopRequested) await sleep(200);
+    if (!stopRequested && mutationEpoch !== epoch) await sleep(200);
+  }
+
+  function historyContinuation() {
+    const history = document.querySelector("ytd-browse") || document;
+    const items = history.querySelectorAll(CONTINUATION_SELECTOR);
+    return Array.from(items).findLast((item) => !item.hidden && item.getClientRects().length > 0);
   }
 
   async function pushScroll(recovery = false) {
     if (stopRequested) return;
     const root = document.scrollingElement || document.documentElement;
-    const cards = (document.querySelector("ytd-browse") || document).querySelectorAll(CARD_SELECTOR);
-    const lastCard = cards[cards.length - 1];
+    const continuation = historyContinuation();
     if (recovery) {
       root.scrollBy({ top: -Math.min(500, window.innerHeight / 2), behavior: "auto" });
       await sleep(150);
       if (stopRequested) return;
-      lastCard?.scrollIntoView({ block: "end", behavior: "auto" });
-      root.scrollBy({ top: Math.max(900, window.innerHeight), behavior: "auto" });
+    }
+    if (continuation?.getBoundingClientRect().height > 0) {
+      continuation.scrollIntoView({ block: "end", behavior: "auto" });
     } else {
-      lastCard?.scrollIntoView({ block: "end", behavior: "auto" });
+      const history = document.querySelector("ytd-browse") || document;
+      const cards = history.querySelectorAll(CARD_SELECTOR);
+      cards[cards.length - 1]?.scrollIntoView({ block: "end", behavior: "auto" });
       root.scrollTo({ top: root.scrollHeight, behavior: "auto" });
+    }
+    if ((document.hidden || recovery) && continuation && !loadingVisible()) {
+      const button = continuation.querySelector("#button button, #button[role='button'], button");
+      const lastClick = button && continuationClicks.get(button);
+      const canLoad = !lastClick || Date.now() - lastClick.at >= (totalScanned > lastClick.scanned ? 150 : 3000);
+      if (button?.getClientRects().length && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
+          canLoad) {
+        continuationClicks.set(button, { at: Date.now(), scanned: totalScanned });
+        button.click();
+      }
     }
     window.dispatchEvent(new Event("scroll"));
   }
@@ -430,6 +509,7 @@
   }
 
   async function waitForNetwork() {
+    const wasOffline = navigator.onLine === false;
     while (!stopRequested && navigator.onLine === false) {
       if (await syncStopSignal()) break;
       await publishLive().catch(() => {});
@@ -437,28 +517,54 @@
       await report({ phase: "waitingForNetwork" }).catch(() => {});
       await sleep(2000);
     }
+    if (wasOffline && !stopRequested) lastProgressAt = Date.now();
   }
 
-  async function hydrateCheckpoint() {
-    const { scanRecoveryCheckpoint, scanCompletedMarker, videos = [] } = await chrome.storage.local.get([
-      "scanRecoveryCheckpoint",
-      "scanCompletedMarker", "videos"
-    ]);
+  async function waitForHistoryTab() {
+    // Register the wake-up before saving so visibility or new cards arriving
+    // during the write cannot leave this scan parked indefinitely.
+    const resumed = new Promise((resolve) => { wakeHistoryWait = resolve; });
+    try {
+      await saveAutoCheckpoint(true);
+      if (document.hidden && !await syncStopSignal()) {
+        await report({ phase: "waitingForHistoryTab" });
+        await resumed;
+      }
+    } finally {
+      wakeHistoryWait = null;
+    }
+    lastProgressAt = Date.now();
+    noNewRounds = 0;
+  }
+
+  function containsElement(node, selector) {
+    return node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector));
+  }
+
+  function hydrateCheckpoint({ scanRecoveryCheckpoint, scanCompletedMarker, videos = [] }) {
+    if (mode === "recent") return false;
     if (mode === "headOnly" && scanCompletedMarker?.headAnchorIds?.length) {
       baselineIds = new Set(scanCompletedMarker.headAnchorIds);
       return true;
     }
     if (!scanRecoveryCheckpoint) return false;
+    // A reload can create a new content script without changing the controller's
+    // mode. Only resume a fresh-mode controller from its own checkpoint.
+    if (mode === "fresh" && scanRecoveryCheckpoint.sessionId !== sessionId) return false;
     targetScrollY = Number(scanRecoveryCheckpoint.targetScrollY) || 0;
     const candidateIds = new Set(scanRecoveryCheckpoint.candidateIds || []);
     candidates = new Map((scanRecoveryCheckpoint.candidates || videos.filter((video) => candidateIds.has(video.id)))
       .map((video) => [video.id, video]));
     seenIds = new Set(scanRecoveryCheckpoint.seenIds || []);
+    unknownProgressIds = new Set(scanRecoveryCheckpoint.unknownProgressIds ??
+      [...seenIds].filter((id) => !candidates.has(id)));
+    progressDetected = scanRecoveryCheckpoint.progressDetected ?? candidates.size > 0;
     baselineIds = new Set([
       ...(scanRecoveryCheckpoint.headAnchorIds || []),
       ...(scanRecoveryCheckpoint.seenIds || [])
     ]);
     totalScanned = Math.max(Number(scanRecoveryCheckpoint.totalScanned) || 0, seenIds.size);
+    scrolls = Number(scanRecoveryCheckpoint.scrolls) || 0;
     return true;
   }
 
@@ -469,7 +575,6 @@
     observer?.disconnect();
     observer = null;
     await collectVisible();
-    await publishLive(true);
     const saveStartedAt = Date.now();
     await store({
       scanState: {
@@ -496,27 +601,31 @@
     ]);
     const min = Number(settings.minProgress) || 1;
     const max = Number(settings.maxProgress) || 97;
-    const progressReadFailed = totalScanned > 0 && !progressDetected;
-    let finalVideos = finalizeResults(
+    const progressReadFailed = !progressDetected &&
+      [...unknownProgressIds].some((id) => !candidates.get(id)?.membersOnly);
+    if ((reason === "completed" || reason === "synced") && progressReadFailed) reason = "progressUnavailable";
+    // A page can have reached the bottom of its loaded cards while YouTube
+    // still has older history. Retain any saved card this scan couldn't verify.
+    const finalVideos = mergeResults(
       existing,
       Array.from(candidates.values()),
       min,
       max,
       dismissedIds,
-      reason,
-      seenIds
+      seenIds,
+      unknownProgressIds
     );
     finalVideos.sort((a, b) => (b.discoveredAt || "").localeCompare(a.discoveredAt || ""));
     const completed = reason === "completed" || reason === "synced";
     const recoveryCheckpoint = completed
       ? null
-      : (reason === "noHistoryAccess" && totalScanned === 0 && previousRecovery
+      : (reason === "noHistoryAccess" && mostCardsLoaded === 0 && previousRecovery
         ? previousRecovery
         : buildCheckpoint());
     const markerAnchors = headAnchorIds.length
       ? headAnchorIds.slice(0, ANCHOR_COUNT)
       : (previousMarker?.headAnchorIds || []);
-    const completedMarker = completed
+    const completedMarker = reason === "completed"
       ? {
         hidden: true,
         completedAt: new Date().toISOString(),
@@ -552,6 +661,7 @@
     finalizing = false;
     candidates.clear();
     seenIds.clear();
+    unknownProgressIds.clear();
     baselineIds.clear();
     cardCache = new WeakMap();
     dirtyCards = new WeakSet();
@@ -575,13 +685,14 @@
       observer?.disconnect();
       candidates.clear();
       seenIds.clear();
+      unknownProgressIds.clear();
       baselineIds.clear();
       cardCache = new WeakMap();
       dirtyCards = new WeakSet();
       return;
     }
     scanning = false;
-    finalizing = false;
+    finalizing = true;
     observer?.disconnect();
     observer = null;
     const message = String(error?.message || error || "scannerError").slice(0, 300);
@@ -599,7 +710,8 @@
         min,
         max,
         dismissedIds,
-        seenIds
+        seenIds,
+        unknownProgressIds
       );
       await store({
         videos: merged,
@@ -622,8 +734,10 @@
         details: { error: message, scanned: totalScanned }
       });
     } catch {}
+    finalizing = false;
     candidates.clear();
     seenIds.clear();
+    unknownProgressIds.clear();
     baselineIds.clear();
     cardCache = new WeakMap();
     dirtyCards = new WeakSet();
@@ -640,6 +754,7 @@
     mode = requestedMode || "fresh";
     candidates = new Map();
     seenIds = new Set();
+    unknownProgressIds = new Set();
     baselineIds = new Set();
     headAnchorIds = [];
     cursorAnchorIds = [];
@@ -649,28 +764,53 @@
     scrolls = 0;
     noNewRounds = 0;
     mutationEpoch = 0;
+    collectedEpoch = -1;
     lastCheckpointAt = 0;
     lastLiveAt = 0;
     lastHeartbeatAt = 0;
     liveRevision = 0;
-    liveDirty = true;
+    liveDirty = false;
     progressDetected = false;
+    mostCardsLoaded = 0;
     cardCache = new WeakMap();
     dirtyCards = new WeakSet();
+    continuationClicks = new WeakMap();
     lastProgressAt = Date.now();
 
-    const hasCheckpoint = mode !== "fresh" && await hydrateCheckpoint();
+    const stored = await chrome.storage.local.get(["videos", "scanRecoveryCheckpoint", "scanCompletedMarker"]);
+    const { videos = [] } = stored;
+    savedVideoIds = new Set(videos.map((video) => video.id));
+    publishedCount = videos.length;
+    const hasCheckpoint = hydrateCheckpoint(stored);
     if (revoked) throw new ScanCancelled();
     const root = document.scrollingElement || document.documentElement;
     root.scrollTo({ top: 0, behavior: "auto" });
     await sleep(400);
     observer = new MutationObserver((records) => {
+      let changed = false;
       for (const record of records) {
-        const card = record.target.nodeType === 1
-          ? record.target.closest(CARD_SELECTOR) : record.target.parentElement?.closest(CARD_SELECTOR);
-        if (card) dirtyCards.add(card);
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        const card = target?.closest(CARD_SELECTOR);
+        const addedNodes = Array.from(record.addedNodes || []);
+        if (card) {
+          dirtyCards.add(card);
+          changed = true;
+          if (wakeHistoryWait && ((record.attributeName === "href" && target.matches(VIDEO_LINK_SELECTOR)) ||
+              addedNodes.some((node) => containsElement(node, VIDEO_LINK_SELECTOR)))) {
+            wakeHistoryWait();
+          }
+        }
+        if (addedNodes.some((node) => containsElement(node, CARD_SELECTOR))) {
+          wakeHistoryWait?.();
+          changed = true;
+        }
+        if (target?.closest(CONTINUATION_SELECTOR) ||
+            Array.from(record.removedNodes || []).some((node) => containsElement(node, CARD_SELECTOR))) changed = true;
       }
-      mutationEpoch += 1;
+      if (changed) {
+        mutationEpoch += 1;
+        wakeMutationWait?.();
+      }
     });
     observer.observe(document.querySelector("ytd-browse") || document.documentElement, {
       childList: true, subtree: true, attributes: true, characterData: true,
@@ -678,27 +818,34 @@
     });
     await waitForNetwork();
     await report({ phase: hasCheckpoint ? "syncingLatest" : "starting" });
-    await publishLive(true);
 
-    for (let attempt = 0; attempt < 20 && !stopRequested; attempt += 1) {
+    let emptyAttempts = 0;
+    while (!stopRequested) {
+      await waitForNetwork();
+      if (await syncStopSignal()) break;
       await collectVisible();
-      if (document.querySelector(CARD_SELECTOR)) break;
+      if (mostCardsLoaded > 0) break;
+      if (++emptyAttempts >= 20) {
+        if (!document.hidden) break;
+        await waitForHistoryTab();
+        emptyAttempts = 0;
+      }
       await sleep(750);
     }
     if (stopRequested) {
       await finalize("stopped");
       return;
     }
-    if (!document.querySelector(CARD_SELECTOR)) {
+    if (mostCardsLoaded === 0) {
       await finalize("noHistoryAccess");
       return;
     }
-    await publishLive(true);
-
-    // A previous completed marker only tells us where the last scan started;
-    // it cannot prove that older dashboard videos still exist in Watch History.
-    // Continue to the bottom so deleted videos are removed by the authoritative
-    // full-scan commit in finalizeResults().
+    if (mode === "recent") {
+      await waitForMutation(mutationEpoch, RECENT_SETTLE_MS);
+      await finalize(stopRequested ? "stopped" : "synced");
+      return;
+    }
+    await publishLive();
     if (hasCheckpoint && headOverlapFound && targetScrollY > root.scrollTop) {
       root.scrollTo({ top: targetScrollY, behavior: "auto" });
       await sleep(400);
@@ -721,7 +868,8 @@
       scrolls += 1;
       await waitForMutation(beforeEpoch);
       if (stopRequested) break;
-      const added = await collectVisible();
+      const previousCardCount = mostCardsLoaded;
+      const added = collectedEpoch !== mutationEpoch ? await collectVisible() : 0;
       await publishLive();
 
       if (hasCheckpoint && headOverlapFound &&
@@ -732,13 +880,12 @@
       }
 
       const moved = root.scrollTop > beforeY + 4 || root.scrollHeight > beforeHeight;
-      noNewRounds = added > 0 ? 0 : noNewRounds + 1;
+      noNewRounds = added > 0 || mostCardsLoaded > previousCardCount ? 0 : noNewRounds + 1;
       const atBottom = root.scrollTop + window.innerHeight >= root.scrollHeight - 12;
       const loading = loadingVisible();
-      const continuation = Array.from(document.querySelectorAll("ytd-continuation-item-renderer"))
-        .some((node) => node.getBoundingClientRect().height > 0);
+      const continuation = Boolean(historyContinuation());
       await report({
-        phase: hasCheckpoint && !headOverlapFound ? "syncingLatest" : "scanning",
+        ...(hasCheckpoint && !headOverlapFound && !document.hidden ? { phase: "syncingLatest" } : {}),
         moved,
         atBottom,
         loading
@@ -749,7 +896,14 @@
         await finalize("completed");
         return;
       }
-      if (Date.now() - lastProgressAt > 90000 || seenIds.size >= MAX_SEEN_IDS) {
+      if (seenIds.size >= MAX_SEEN_IDS) {
+        await finalize("limited");
+        return;
+      }
+      const inactiveFor = Date.now() - lastProgressAt;
+      if (document.hidden && inactiveFor >= BACKGROUND_STALL_MS && (continuation || loading || !atBottom)) {
+        await waitForHistoryTab();
+      } else if (!document.hidden && inactiveFor >= FOREGROUND_STALL_MS) {
         await finalize("stalled");
         return;
       }
@@ -762,6 +916,8 @@
       releaseProtection();
       revoked = true;
       stopRequested = true;
+      wakeMutationWait?.();
+      wakeHistoryWait?.();
       observer?.disconnect();
       sendResponse({ ok: true });
       return;
@@ -780,14 +936,14 @@
     } else if (message?.type === "STOP_SCAN") {
       releaseProtection();
       stopRequested = true;
+      wakeMutationWait?.();
+      wakeHistoryWait?.();
       const root = document.scrollingElement || document.documentElement;
       root.scrollTo({ top: root.scrollTop, behavior: "auto" });
-      sendResponse({ ok: true, scanning });
+      sendResponse({ ok: true, scanning: scanning || finalizing });
     } else if (message?.type === "SCAN_PULSE") {
       // A pulse must not mask a stuck loop with a fabricated heartbeat.
-      sendResponse({ ok: true, scanning });
-    } else if (message?.type === "WAKE_SCAN") {
-      sendResponse({ ok: true, scanning });
+      sendResponse({ ok: true, scanning: scanning || finalizing });
     }
     return true;
   });
@@ -799,8 +955,19 @@
   }).catch(() => {});
 
   window.addEventListener("pagehide", releaseProtection);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && scanning) {
+      lastProgressAt = Date.now();
+      wakeHistoryWait?.();
+    }
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !changes.scanControl || !wakeHistoryWait) return;
+    const control = changes.scanControl.newValue;
+    if (!control?.active || control.sessionId !== sessionId || control.stopRequestedAt) wakeHistoryWait();
+  });
 
   if (window.__YT_UNFINISHED_ENABLE_TEST_HOOKS__) {
-    window.__YT_UNFINISHED_TEST_HOOKS__ = { mergeResults, finalizeResults, compactVideo, progressFromCard, collectVisible, waitForMutation };
+    window.__YT_UNFINISHED_TEST_HOOKS__ = { mergeResults, compactVideo, progressFromCard, collectVisible, waitForMutation };
   }
 })();

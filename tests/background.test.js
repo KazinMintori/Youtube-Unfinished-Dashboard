@@ -59,7 +59,10 @@ function createHarness(initialStorage = {}, options = {}) {
       async query() { return [historyTab]; },
       async create(values) { return { ...historyTab, ...values }; },
       async get() { return historyTab; },
-      async reload(tabId) { reloads.push(tabId); },
+      async reload(tabId) {
+        reloads.push(tabId);
+        if (options.reloadError) throw new Error(options.reloadError);
+      },
       async update(tabId, values) {
         updates.push({ tabId, ...values });
         Object.assign(historyTab, values);
@@ -139,6 +142,18 @@ test("a manual scan clears temporary dismissals and always starts fresh", async 
   assert.equal(harness.sentMessages.at(-1).message.mode, "fresh");
 });
 
+test("a recent scan refreshes a reused History tab before starting", async () => {
+  const marker = { headAnchorIds: ["from-a-full-scan"] };
+  const harness = createHarness({ scanCompletedMarker: marker });
+  const response = await harness.send({ type: "START_SCAN_REQUEST", mode: "recent" });
+  assert.equal(response.mode, "recent");
+  assert.deepEqual(harness.reloads, [7]);
+  assert.equal(harness.sentMessages.length, 0);
+  assert.deepEqual(harness.storage.scanCompletedMarker, marker);
+  await harness.updated({ status: "complete" });
+  assert.equal(harness.sentMessages.at(-1).message.mode, "recent");
+});
+
 const activeControl = () => ({ active: true, tabId: 7, sessionId: "session", lastHeartbeatAt: Date.now(), recoveries: 0 });
 
 test("Stop recovers an orphaned busy popup without an active controller", async () => {
@@ -199,6 +214,85 @@ test("only the active session in the correct tab can persist scan data", async (
   assert.equal(harness.storage.videos[0].id, "valid");
 });
 
+test("dismissals from two dashboards survive an in-flight scan batch", async () => {
+  const first = { id: "first" };
+  const second = { id: "second" };
+  const newlyFound = { id: "new" };
+  const harness = createHarness({
+    videos: [first, second],
+    scanControl: activeControl(),
+    scanState: { scanning: true, phase: "scanning", scanned: 2, unfinished: 2 }
+  });
+
+  const results = await Promise.all([
+    harness.send({ type: "DISMISS_VIDEO_REQUEST", videoId: first.id }),
+    harness.send({ type: "SCAN_STORE_REQUEST", sessionId: "session", values: {
+      videos: [first, second, newlyFound],
+      scanState: { scanning: true, phase: "saving", scanned: 3, unfinished: 3 }
+    } }, { tab: { id: 7 } }),
+    harness.send({ type: "DISMISS_VIDEO_REQUEST", videoId: second.id })
+  ]);
+
+  assert.ok(results.every((result) => result.ok));
+  assert.equal(results[1].unfinished, 2);
+  assert.deepEqual(harness.storage.videos, [newlyFound]);
+  assert.deepEqual(harness.storage.dismissedIds, [first.id, second.id]);
+  assert.equal(harness.storage.scanState.phase, "saving");
+  assert.equal(harness.storage.scanState.scanned, 3);
+  assert.equal(harness.storage.scanState.unfinished, 1);
+});
+
+test("committing a terminal scan releases protection without a separate finish message", async () => {
+  const harness = createHarness({ scanControl: activeControl() });
+  const response = await harness.send({ type: "SCAN_STORE_REQUEST", sessionId: "session", values: {
+    videos: [{ id: "saved", membersOnly: true }],
+    scanState: { scanning: false, phase: "completed", reason: "completed", unfinished: 1 },
+    scanLiveResults: { active: false, candidates: [] }
+  } }, { tab: { id: 7 } });
+
+  assert.ok(response.ok);
+  assert.equal(harness.storage.scanControl.active, false);
+  assert.equal(harness.storage.scanState.phase, "completed");
+  assert.equal(harness.storage.scanState.membersOnly, 1);
+  assert.equal(harness.storage.videos[0].id, "saved");
+  assert.equal(harness.badge.text, "");
+  assert.equal(harness.powerCalls.at(-1), "release");
+  assert.equal(harness.historyTab.autoDiscardable, true);
+  assert.equal(harness.alarms.size, 0);
+});
+
+test("restoring a backup adds only missing entries and keeps current watch progress", async () => {
+  const existing = { id: "current0001", title: "Current", progress: 72 };
+  const newVideo = { id: "recovered01", title: "Recovered", url: "javascript:bad", progress: 42, membersOnly: true };
+  const dismissed = { id: "dismissed01", title: "Dismissed", progress: 30 };
+  const harness = createHarness({ videos: [existing], dismissedIds: [dismissed.id] });
+  const request = { type: "RESTORE_VIDEOS_REQUEST", backup: {
+    format: "youtube-unfinished-dashboard", version: 1,
+    videos: [{ ...existing, progress: 25 }, newVideo, dismissed]
+  } };
+  const result = await harness.send(request);
+  assert.equal(result.restored, 1);
+  assert.equal(harness.storage.videos.length, 2);
+  assert.deepEqual(harness.storage.videos[0], existing);
+  assert.equal(harness.storage.videos[1].url, "https://www.youtube.com/watch?v=recovered01");
+  assert.equal(harness.storage.videos[1].membersOnly, true);
+  assert.equal(harness.storage.scanState.membersOnly, 1);
+  assert.equal(harness.storage.scanState.unfinished, 2);
+  assert.equal((await harness.send(request)).restored, 0);
+});
+
+test("an invalid backup leaves storage untouched and a scan blocks restore", async () => {
+  const harness = createHarness({ videos: [] });
+  const request = { type: "RESTORE_VIDEOS_REQUEST", backup: {
+    format: "youtube-unfinished-dashboard", version: 1,
+    videos: [{ id: "recovered01", title: "Recovered", progress: 42 }, { id: "invalid" }]
+  } };
+  assert.equal((await harness.send(request)).ok, false);
+  assert.deepEqual(harness.storage.videos, []);
+  await harness.send({ type: "START_SCAN_REQUEST" });
+  assert.equal((await harness.send(request)).error, "scanActive");
+});
+
 test("a stale foreground tab is recovered and recovery retries are bounded", async () => {
   const harness = createHarness({ scanControl: { ...activeControl(), lastHeartbeatAt: 1 } });
   harness.historyTab.active = true;
@@ -208,12 +302,26 @@ test("a stale foreground tab is recovered and recovery retries are bounded", asy
   harness.storage.scanControl.recoveries = 3;
   await harness.alarm("youtube-unfinished-watchdog");
   assert.equal(harness.storage.scanControl.active, false);
+  assert.equal(harness.storage.scanState.phase, "interrupted");
+  assert.equal(harness.storage.scanState.error, "scannerUnavailable");
 });
 
 test("concurrent manual starts create only one scan session", async () => {
   const harness = createHarness();
   await Promise.all([harness.send({ type: "START_SCAN_REQUEST" }), harness.send({ type: "START_SCAN_REQUEST" })]);
   assert.equal(harness.sentMessages.filter(({ message }) => message.type === "START_SCAN").length, 1);
+});
+
+test("a failed History reload does not leave the popup scanning", async () => {
+  const harness = createHarness({}, { tabResponse: () => null, reloadError: "Tab was closed" });
+  const response = await harness.send({ type: "START_SCAN_REQUEST" });
+  assert.equal(response.ok, false);
+  assert.equal(harness.storage.scanControl.active, false);
+  assert.equal(harness.storage.scanState.scanning, false);
+  assert.equal(harness.storage.scanState.error, "scannerUnavailable");
+  assert.equal(harness.badge.text, "");
+  assert.equal(harness.alarms.size, 0);
+  assert.equal(harness.historyTab.autoDiscardable, true);
 });
 
 test("clicking Scan during an active scan does not reset its progress", async () => {
@@ -230,7 +338,8 @@ test("clicking Scan during an active scan does not reset its progress", async ()
   assert.equal(response.alreadyRunning, true);
   assert.deepEqual(harness.storage.dismissedIds, ["hidden-during-this-scan"]);
   assert.deepEqual(harness.storage.scanRecoveryCheckpoint, checkpoint);
-  assert.equal(harness.sentMessages.at(-1).message.type, "SCAN_PULSE");
+  assert.equal(harness.storage.scanControl.sessionId, "active-session");
+  assert.deepEqual(harness.sentMessages, []);
 });
 
 test("active scan is marked, protected, and stays protected when switching away", async () => {
@@ -266,7 +375,13 @@ test("worker restart restores protection without restarting the content loop", a
 
 test("frozen scans recover from checkpoints without activating the tab", async () => {
   const harness = createHarness({ scanControl: activeControl(), scanRecoveryCheckpoint: { seenIds: ["abc"] } });
+  harness.historyTab.active = false;
+  harness.historyTab.frozen = true;
   await harness.updated({ frozen: true });
+  assert.equal(harness.storage.scanState.phase, "pausedByBrowser");
+  assert.deepEqual(harness.reloads, []);
+
+  await harness.alarm("youtube-unfinished-watchdog");
   assert.equal(harness.storage.scanControl.mode, "continue");
   assert.equal(harness.storage.scanControl.recoveries, 1);
   assert.notEqual(harness.storage.scanControl.sessionId, "session");
@@ -274,11 +389,76 @@ test("frozen scans recover from checkpoints without activating the tab", async (
   await harness.send({ type: "SCAN_FINISHED", sessionId: "session", reason: "completed" }, { tab: { id: 7 } });
   assert.equal(harness.storage.scanControl.active, true);
   assert.ok(harness.updates.every(update => update.active !== true));
-  harness.storage.scanControl.recoveries = 3;
-  await harness.updated({ frozen: true });
-  assert.equal(harness.storage.scanControl.active, false);
-  assert.equal(harness.badge.text, "");
+});
+
+test("recovering a recent scan keeps its limited scope", async () => {
+  const harness = createHarness({ scanControl: { ...activeControl(), mode: "recent" },
+    scanRecoveryCheckpoint: { seenIds: ["older-video"] } });
+  harness.historyTab.frozen = true;
+  await harness.alarm("youtube-unfinished-watchdog");
+  assert.equal(harness.storage.scanControl.mode, "recent");
+  assert.deepEqual(harness.reloads, [7]);
+});
+
+test("recovery attempts reset only when the current scan moves past its stored high-water mark", async () => {
+  const harness = createHarness({
+    scanControl: { ...activeControl(), lastProgressScanned: 5, recoveries: 2 },
+    scanState: { scanning: true, scanned: 10 }
+  });
+  harness.historyTab.frozen = true;
+  await harness.alarm("youtube-unfinished-watchdog");
+  const sessionId = harness.storage.scanControl.sessionId;
+  assert.equal(harness.storage.scanControl.lastProgressScanned, 10);
+  assert.equal(harness.storage.scanControl.recoveries, 3);
+  const heartbeat = (scanned, owner = sessionId) => harness.send({ type: "SCAN_HEARTBEAT", sessionId: owner,
+    scanned }, { tab: { id: 7 } });
+
+  await heartbeat(11, "session");
+  await heartbeat(5);
+  await heartbeat(10);
+  assert.equal(harness.storage.scanControl.recoveries, 3);
+  await heartbeat(11);
+  assert.equal(harness.storage.scanControl.lastProgressScanned, 11);
+  assert.equal(harness.storage.scanControl.recoveries, 0);
+});
+
+test("an exhausted hidden scan waits for natural History activation before attempting another reload", async () => {
+  const checkpoint = { seenIds: ["abc"] };
+  const harness = createHarness({ scanControl: { ...activeControl(), recoveries: 3, lastHeartbeatAt: 1 },
+    scanRecoveryCheckpoint: checkpoint });
+  harness.historyTab.active = false;
+  await harness.alarm("youtube-unfinished-watchdog");
+  assert.equal(harness.storage.scanControl.active, true);
+  assert.equal(harness.storage.scanControl.waitingForActivation, true);
+  assert.equal(harness.storage.scanState.phase, "waitingForHistoryTab");
+  assert.equal(harness.badge.text, "WAIT");
   assert.equal(harness.powerCalls.at(-1), "release");
+
+  await harness.activated(99);
+  await harness.alarm("youtube-unfinished-watchdog");
+  assert.deepEqual(harness.reloads, []);
+  harness.historyTab.active = true;
+  await harness.activated(7);
+  assert.deepEqual(harness.reloads, [7]);
+  assert.equal(harness.storage.scanControl.waitingForActivation, false);
+  assert.equal(harness.storage.scanControl.recoveries, 1);
+  assert.equal(harness.storage.scanControl.mode, "continue");
+  assert.deepEqual(harness.storage.scanRecoveryCheckpoint, checkpoint);
+  assert.equal(harness.badge.text, "SCAN");
+});
+
+test("a restarted worker restores the waiting badge and does not reload a parked hidden scan", async () => {
+  const control = { ...activeControl(), lastHeartbeatAt: 1 };
+  const harness = createHarness({ scanControl: control,
+    scanState: { scanning: true, phase: "waitingForHistoryTab", scanned: 8 } });
+  harness.historyTab.active = false;
+  await harness.alarm("youtube-unfinished-watchdog");
+
+  assert.equal(harness.badge.text, "WAIT");
+  assert.equal(harness.powerCalls.at(-1), "release");
+  assert.deepEqual(harness.storage.scanControl, control);
+  assert.deepEqual(harness.reloads, []);
+  assert.deepEqual(harness.sentMessages, []);
 });
 
 for (const ending of ["completed", "reset", "closed", "navigation", "forcedStop"]) {

@@ -20,7 +20,9 @@
     <h1 data-i18n="popupHero">Scan your YouTube history.</h1>
     <a id="dashboardLink" class="text-link" href="#" data-i18n="openDashboard">Open dashboard →</a>
     <div id="status" class="status" role="status" aria-live="polite" data-i18n="ready">Ready.</div>
-    <button id="scan" class="button primary" data-i18n="scan">Scan</button>
+    <button id="scanRecent" class="button primary" data-scan-mode="recent" data-i18n="scanRecent">Scan recent videos</button>
+    <button id="scan" class="button ghost" data-scan-mode="fresh" data-i18n="scan">Scan all history</button>
+    <button id="focusHistory" class="button primary hidden" data-i18n="focusHistory">Open History to continue</button>
     <button id="stop" class="button secondary hidden" data-i18n="stop">Stop</button>
     <footer class="popup-footer">
       <p class="privacy" data-i18n="privacy">Data stays in this browser.</p>

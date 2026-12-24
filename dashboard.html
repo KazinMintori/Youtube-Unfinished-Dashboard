@@ -21,6 +21,11 @@
       <p class="eyebrow" data-i18n="library">PERSONAL LIBRARY</p>
       <h1 data-i18n="continueTitle">Continue where you left off.</h1>
       <p id="summary" class="muted" data-i18n="loadingList">Loading your list…</p>
+      <div class="backup-actions">
+        <button id="restoreBackup" class="button compact ghost" data-i18n="restoreBackup">Restore from backup</button>
+        <input id="backupFile" type="file" accept=".json,application/json" hidden>
+        <p id="restoreStatus" class="muted" role="status"></p>
+      </div>
     </section>
     <section class="toolbar">
       <label class="search"><span>⌕</span><input id="search" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Search videos or channels…"></label>
@@ -49,6 +54,7 @@
       <div class="card-content">
         <a class="video-title" target="_blank" rel="noreferrer"></a>
         <p class="channel"></p>
+        <p class="availability hidden"></p>
         <div class="card-footer">
           <span class="remaining"></span>
           <button class="remove" data-i18n-title="remove" title="Remove from dashboard" aria-label="Remove from dashboard">×</button>
