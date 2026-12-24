@@ -230,4 +230,16 @@ test("an update reads only what is newer than the given time", async () => {
     assert.ok(history.slice(0, newer).every((entry) => read.has(entry.id)));
     assert.ok(youtube.requests <= most, `${youtube.requests} requests for ${newer} entries`);
   }
+
+  // A busy day ends the first page early. That matters only after an absence of days.
+  const busy = [...Array.from({ length: 400 }, (_, index) => ({ at: now - index * 60, id: `b${String(index).padStart(10, "0")}`, progress: 40 })),
+    ...history.map((entry) => ({ ...entry, at: entry.at - 30000 }))];
+  for (const [days, wanted, most] of [[0.5, 100, 1], [10, 1200, 25]]) {
+    const youtube = fakeYouTube(busy, { dropToken: true });
+    const read = new Set();
+    await readHistory({ request: async (body, mask) => youtube.browse(body, mask), now, since: now - days * DAY,
+      onPage: (page) => page.videos.forEach((video) => read.add(video.id)) });
+    assert.ok(busy.slice(0, wanted).every((entry) => read.has(entry.id)), `${days} days: ${read.size} read`);
+    assert.ok(youtube.requests <= most, `${youtube.requests} requests for ${days} days`);
+  }
 });

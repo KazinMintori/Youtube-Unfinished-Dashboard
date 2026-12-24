@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "YouTube Unfinished Dashboard",
   "description": "Reads your whole YouTube History in one click and lists every video you have not finished.",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "minimum_chrome_version": "123",
   "permissions": ["storage", "alarms", "cookies", "declarativeNetRequestWithHostAccess"],
   "host_permissions": ["https://www.youtube.com/*"],

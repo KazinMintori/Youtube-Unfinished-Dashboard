@@ -18,7 +18,14 @@ const finishing = new Map(); // id -> AbortController of each video being marked
 const library = chrome.storage.local.get("videos").then(({ videos }) => fromArray(videos));
 // What the dashboard shows about them: { id: { state, title, left?, reason? } }
 // where state is waiting, sending, watching, failed or, for a moment, done.
+const watched = new Map(); // id -> when its full bar was seen in the History.
 const jobs = chrome.storage.session.get({ finishing: {} }).then((stored) => stored.finishing);
+
+// For a moment after a change, some of YouTube's servers still answer with the old bar.
+function takePage(videos, page, seen) {
+  for (const video of page.videos) if (Date.now() - watched.get(video.id) < 120000) video.progress = 100;
+  applyPage(videos, page, seen);
+}
 
 async function save(extra = {}) {
   await chrome.storage.local.set({ videos: toArray(await library), ...extra });
@@ -223,7 +230,7 @@ async function runScan() {
       request: (...query) => api.call("browse", ...query),
       onPage: (page) => {
         if (signal.aborted) return;
-        applyPage(videos, page, startedAt);
+        takePage(videos, page, startedAt);
         for (const video of page.videos) {
           read.add(video.id);
           withProgress ||= video.progress !== null;
@@ -297,7 +304,7 @@ async function readNews(signal, attempts) {
     // An entry keeps the time at which watching began, so look half a day further back.
     since: last ? Math.floor(last / 1000) - 43200 : Infinity,
     onPage: (page) => {
-      applyPage(videos, page, startedAt);
+      takePage(videos, page, startedAt);
       read.push(...page.videos);
     }
   });
@@ -329,7 +336,9 @@ async function setJob(id, job) {
 // Only the History itself decides whether a video counts as watched.
 async function hasFullBar(id, signal) {
   try {
-    return (await readNews(signal, 2)).find((video) => video.id === id)?.progress === 100;
+    const full = (await readNews(signal, 2)).find((video) => video.id === id)?.progress === 100;
+    if (full) watched.set(id, Date.now());
+    return full;
   } catch {
     signal.throwIfAborted();
     return false; // The next look may succeed.
@@ -424,6 +433,7 @@ const actions = {
   async reset() {
     for (const controller of [scan?.controller, ...finishing.values()]) controller?.abort(new Error("stopped"));
     while (scan || finishing.size) await new Promise((resolve) => setTimeout(resolve, 20));
+    await refreshing; // It would save its results again.
     (await library).clear();
     await chrome.storage.local.clear();
   }

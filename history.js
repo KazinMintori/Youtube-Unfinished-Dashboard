@@ -261,8 +261,9 @@ export async function readHistory({ request, onPage, since = YOUTUBE_FOUNDED, la
   onPage({ ...first, from: now, to: start?.seconds ?? now });
   if (start?.seconds <= since) return { complete: true, pages };
   if (!first.token) {
-    const segment = { at: Math.floor(now), until: YOUTUBE_FOUNDED };
-    if (since > YOUTUBE_FOUNDED || !await readPast(first, segment, 3600)) return { complete: true, pages };
+    const segment = { at: Math.floor(now), until: since };
+    // An update asks for the newest entries. The first page is enough unless the last one was days ago.
+    if (now - since < DAY || !await readPast(first, segment, 3600)) return { complete: true, pages };
     start = { seconds: segment.at };
     first.token = segment.token;
   }

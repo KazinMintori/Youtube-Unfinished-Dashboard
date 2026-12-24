@@ -139,6 +139,9 @@ const checks = {
       const titles = () => page.$$eval(".card .title", (nodes) => nodes.map((node) => node.textContent));
       await scan(page);
       assert.match(await text(page, "#members"), /^1 video on your list is now members-only/);
+      const nearEnd = await page.$eval(".card:nth-child(2)", (card) => [card.querySelector(".left").textContent, card.querySelector(".title").href]);
+      assert.match(nearEnd[0], /^14 min left/);
+      assert.match(nearEnd[1], /&t=41673s$/);
 
       // Undo in time: nothing reaches YouTube.
       await page.click(".card .finish");
@@ -153,6 +156,19 @@ const checks = {
       await page.waitForFunction(() => document.querySelectorAll(".busy").length === 2);
       await page.waitForFunction(() => document.querySelector(".card .title").textContent === "Video 107");
       await message(page, "YouTube now shows it as watched");
+      // A server that is a little behind still answers with the old bar. The videos must not return.
+      await page.waitForFunction(() => !document.querySelector(".busy"));
+      await new Promise((done) => setTimeout(done, 1300));
+      const { fakeYouTube } = await import("./fake-youtube.mjs");
+      const current = server.youtube;
+      server.youtube = fakeYouTube(history.map((entry, index) => [7, 57].includes(index) ? { ...entry, progress: 40, resumeAt: 400 } : entry));
+      await new Promise((done) => setTimeout(done, 3100));
+      const asked = server.posts;
+      await page.evaluate(() => dispatchEvent(new Event("focus")));
+      while (server.posts === asked) await new Promise((done) => setTimeout(done, 50));
+      await new Promise((done) => setTimeout(done, 1000));
+      assert.equal((await stored(page)).videos.filter(({ id }) => [videoId(7), videoId(57)].includes(id)).length, 0);
+      server.youtube = current;
       assert.deepEqual([history[7].progress, history[57].progress], [100, 100]);
       assert.deepEqual(new Set(server.reports), new Set([videoId(7), videoId(57)]));
 
@@ -167,7 +183,7 @@ const checks = {
 
       // Watched elsewhere: the card goes as soon as the dashboard is looked at again.
       Object.assign(history[157], { progress: 100, at: Date.now() / 1000 });
-      server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
+      server.youtube = fakeYouTube(history);
       await new Promise((done) => setTimeout(done, 3000));
       const [posts, started] = [server.posts, Date.now()];
       await page.evaluate(() => dispatchEvent(new Event("focus")));
@@ -290,10 +306,18 @@ const checks = {
       await page.reload();
       await page.waitForFunction(() => document.querySelector("#scan").textContent);
       assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "light");
+      // Everything is deleted while the list is being brought up to date.
+      server.signedIn = true;
+      server.latency = 1500;
+      await new Promise((done) => setTimeout(done, 3100));
+      const asked = server.posts;
+      await page.evaluate(() => dispatchEvent(new Event("focus")));
+      while (server.posts === asked) await new Promise((done) => setTimeout(done, 50));
       await page.click("#settings");
       await page.click("#reset");
       await page.click("#resetDialog .danger");
       await page.waitForFunction(() => document.querySelectorAll(".card").length === 0);
+      await new Promise((done) => setTimeout(done, 2000));
       assert.deepEqual(await stored(page), {});
       assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "red");
     } finally { await browser.close(); server.close(); }

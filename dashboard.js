@@ -24,7 +24,9 @@ const isBusy = (id) => jobs[id] !== undefined && jobs[id].state !== "failed";
 const isActive = (entry) => !["missing", "removed"].includes(entry.group);
 const isShown = (entry, name) => name === "all" ? isActive(entry)
   : name === "members" ? isActive(entry) && entry.membersOnly === true : entry.group === name;
-const timeLeft = (entry) => Math.max(0, entry.duration - entry.resumeAt);
+// For a video stopped close to its end YouTube often keeps only the bar.
+const position = (entry) => entry.resumeAt || Math.floor((entry.duration * entry.progress) / 100);
+const timeLeft = (entry) => Math.max(0, entry.duration - position(entry));
 
 // ---------------------------------------------------------------------------
 // Rendering
@@ -61,7 +63,7 @@ function updateCard(card, entry) {
   if (card.signature === signature) return;
   card.signature = signature;
   const title = entry.title || t("untitled");
-  const url = `https://www.youtube.com/watch?v=${entry.id}${entry.resumeAt ? `&t=${entry.resumeAt}s` : ""}`;
+  const url = `https://www.youtube.com/watch?v=${entry.id}${position(entry) ? `&t=${position(entry)}s` : ""}`;
   card.querySelectorAll("a").forEach((link) => { link.href = url; });
   card.querySelector(".title").textContent = title;
   card.querySelector(".title").title = title;
@@ -77,7 +79,7 @@ function updateCard(card, entry) {
     : job?.left ? t("markingLeft", { time: formatDuration(job.left) })
     : busy ? t("marking")
     : !entry.duration ? ""
-    : entry.resumeAt ? t("left", { time: formatDuration(timeLeft(entry)) })
+    : position(entry) ? t("left", { time: formatDuration(timeLeft(entry)) })
       : t("length", { time: formatDuration(entry.duration) });
   card.querySelector(".percent").textContent = t("watched", { percent });
   const finishButton = card.querySelector(".finish");
