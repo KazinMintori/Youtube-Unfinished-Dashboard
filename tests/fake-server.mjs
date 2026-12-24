@@ -16,7 +16,7 @@ export async function startServer(history, { latency = 0, pageSize = 100 } = {})
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=www.youtube.com",
     "-keyout", key, "-out", cert], { stdio: "ignore", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
 
-  const state = { youtube: fakeYouTube(history, { pageSize }), signedIn: true, problems: [], reports: [], records: true, posts: 0, open: 0, peak: 0, fail: null, latency };
+  const state = { youtube: fakeYouTube(history, { pageSize }), signedIn: true, problems: [], reports: [], views: {}, records: true, posts: 0, open: 0, peak: 0, fail: null, latency };
   const sessions = new Set();
   const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (request, response) => {
     if (request.method === "GET" && request.url === "/feed/history") {
@@ -27,15 +27,24 @@ export async function startServer(history, { latency = 0, pageSize = 100 } = {})
       setTimeout(() => response.end(`<script>var ytInitialData = ${JSON.stringify("x".repeat(3e6))}</script>`), 300);
       return;
     }
-    // Watch reports: only the signed address handed out for that video is recorded.
-    if (request.method === "GET" && request.url.startsWith("/api/stats/")) {
+    // Viewing reports, treated the way the real ones were seen to be treated: the reply is
+    // always 204, and only a complete report to the address signed for the video counts.
+    // For a song, only time that has really passed counts.
+    if (request.url.startsWith("/api/stats/")) {
       const report = new URL(request.url, "https://www.youtube.com").searchParams;
       const entry = history.find((item) => item.id === report.get("docid"));
-      const complete = report.get("st") === "0" && Number(report.get("et")) >= entry.duration - 1;
-      if (state.records && request.url.startsWith("/api/stats/watchtime") && complete && report.get("vm") === `signed-${entry.id}` &&
-          report.get("cpn").length === 16 && (request.headers.cookie || "").includes(`SAPISID=${COOKIE}`)) {
-        Object.assign(entry, { progress: 100, resumeAt: 0, at: Date.now() / 1000 });
-        setTimeout(() => { state.youtube = fakeYouTube(history, { pageSize }); }, 1200); // YouTube takes a moment too.
+      const view = state.views[report.get("cpn")] ||= { startedAt: Date.now(), watched: 0 };
+      const valid = request.method === "POST" && report.get("vm") === `signed-${entry.id}` && report.get("cpn").length === 16 && report.has("rt") &&
+        request.headers.origin === "https://www.youtube.com" && request.headers["x-goog-authuser"] === "0" &&
+        (request.headers.cookie || "").includes(`SAPISID=${COOKIE}`);
+      if (!valid) state.problems.push(`viewing report ${request.method} ${request.url}`);
+      if (request.url.startsWith("/api/stats/watchtime") && report.get("state")) {
+        view.watched += report.get("et") - report.get("st");
+        const counted = entry.song ? Math.min(view.watched, (Date.now() - view.startedAt) / 1000) : view.watched;
+        if (state.records && valid && counted >= entry.duration * 0.8) {
+          Object.assign(entry, { progress: 100, resumeAt: 0, at: Date.now() / 1000 });
+          setTimeout(() => { state.youtube = fakeYouTube(history, { pageSize }); }, 1200); // YouTube takes a moment too.
+        }
       }
       state.reports.push(entry.id);
       return response.writeHead(204).end();

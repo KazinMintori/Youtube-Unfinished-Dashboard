@@ -11,11 +11,31 @@ const REQUEST_TIMEOUT_MS = 25000;
 let scan = null; // The running scan: { startedAt, controller }.
 let refreshing = null;
 let refreshedAt = 0;
-const finishing = new Map(); // id -> AbortController, while Undo is offered.
+const finishing = new Map(); // id -> AbortController of each video being marked as watched.
 const library = chrome.storage.local.get("videos").then(({ videos }) => fromArray(videos));
+// What the dashboard shows about them: { id: { state, title, left?, reason? } }
+// where state is waiting, sending, watching, failed or, for a moment, done.
+const jobs = chrome.storage.session.get({ finishing: {} }).then((stored) => stored.finishing);
 
 async function save(extra = {}) {
   await chrome.storage.local.set({ videos: toArray(await library), ...extra });
+}
+
+// The browser suspends an idle worker after 30 seconds. The alarm continues the
+// work if the worker is ended anyway, whether or not the dashboard is open.
+let working = 0;
+let keepAlive;
+function stayAwake() {
+  working += 1;
+  if (working > 1) return;
+  keepAlive = setInterval(() => chrome.runtime.getPlatformInfo(), 20000);
+  chrome.alarms.create("resume", { periodInMinutes: 0.5 });
+}
+function rest() {
+  working -= 1;
+  if (working) return;
+  clearInterval(keepAlive);
+  chrome.alarms.clear("resume");
 }
 
 // ---------------------------------------------------------------------------
@@ -83,6 +103,7 @@ async function sign() {
 
 function pause(ms, signal) {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
     const timer = setTimeout(resolve, ms);
     signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
   });
@@ -103,11 +124,12 @@ async function withRetries(work, signal, attempts) {
   }
 }
 
-// Returns a function that calls one of YouTube's own endpoints as the signed-in user.
+// YouTube's own endpoints, called as the signed-in user.
 function createApi(signal, attempts = MAX_ATTEMPTS) {
   let session = null;
   let renewals = 0;
-  return (endpoint, body, fieldMask) => withRetries(async () => {
+
+  const request = (url, build) => withRetries(async () => {
     session ||= openSession(signal);
     const current = session;
     let settings;
@@ -117,21 +139,19 @@ function createApi(signal, attempts = MAX_ATTEMPTS) {
       if (session === current) session = null;
       throw error;
     }
-    const response = await fetch(`${YOUTUBE}/youtubei/v1/${endpoint}?prettyPrint=false`, {
+    const { headers, ...options } = await build(settings);
+    const response = await fetch(url, {
       method: "POST",
       credentials: "include",
       signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
       headers: {
-        "content-type": "application/json",
-        authorization: await sign(),
-        "x-origin": YOUTUBE,
         "x-goog-authuser": settings.account,
         ...(settings.channel ? { "x-goog-pageid": settings.channel } : {}),
-        ...(fieldMask ? { "x-goog-fieldmask": fieldMask } : {})
+        ...headers
       },
-      body: JSON.stringify({ context: { client: settings.client }, ...body })
+      ...options
     });
-    if (response.ok) return response.json();
+    if (response.ok) return response;
     if (response.status === 401 || response.status === 403) {
       // The session was renewed by the browser. Read it again, but not forever.
       if (session === current) {
@@ -140,10 +160,32 @@ function createApi(signal, attempts = MAX_ATTEMPTS) {
       }
     }
     throw Object.assign(new Error(`HTTP ${response.status}`), {
-      badMask: response.status === 400 && Boolean(fieldMask),
+      badMask: response.status === 400 && Boolean(headers?.["x-goog-fieldmask"]),
       retryAfter: Number(response.headers.get("retry-after"))
     });
   }, signal, attempts);
+
+  return {
+    async call(endpoint, body, fieldMask) {
+      const response = await request(`${YOUTUBE}/youtubei/v1/${endpoint}?prettyPrint=false`, async ({ client }) => ({
+        headers: {
+          "content-type": "application/json",
+          authorization: await sign(),
+          "x-origin": YOUTUBE,
+          ...(fieldMask ? { "x-goog-fieldmask": fieldMask } : {})
+        },
+        body: JSON.stringify({ context: { client }, ...body })
+      }));
+      return response.json();
+    },
+    // Sends a viewing report to an address that YouTube issued for the video.
+    report(address, values) {
+      const url = new URL(address);
+      url.host = "www.youtube.com";
+      for (const [name, value] of Object.entries(values)) url.searchParams.set(name, value);
+      return request(url, () => ({}));
+    }
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -164,10 +206,6 @@ async function runScan() {
 
   const found = () => videos.values().reduce((total, entry) => total + (entry.seen === startedAt && entry.removedAt === undefined ? 1 : 0), 0);
   const report = () => chrome.storage.session.set({ scan: { running: true, startedAt, read: read.size, found: found() } });
-  // The browser suspends an idle worker after 30 seconds. The alarm restarts the
-  // scan if the worker is ended anyway, whether or not the dashboard is open.
-  const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo(), 20000);
-  chrome.alarms.create("scan", { periodInMinutes: 0.5 });
   chrome.action.setBadgeBackgroundColor({ color: "#5f6368" });
   chrome.action.setBadgeText({ text: "…" });
 
@@ -177,7 +215,7 @@ async function runScan() {
     await allowRequests();
     const api = createApi(signal);
     const { complete } = await readHistory({
-      request: (...query) => api("browse", ...query),
+      request: (...query) => api.call("browse", ...query),
       onPage: (page) => {
         if (signal.aborted) return;
         applyPage(videos, page, startedAt);
@@ -204,35 +242,34 @@ async function runScan() {
     if (outcome === "unreadable") console.error(error);
   }
   controller.abort(); // Ends requests other lanes still have open.
-  clearInterval(keepAlive);
   await writes.catch(() => {});
   const lastScan = { outcome, finishedAt: Date.now(), seconds: (Date.now() - startedAt) / 1000, read: read.size };
   // Only a complete scan proves that a saved video has left the History.
   await save({ lastScan, ...(outcome === "complete" ? { completeScan: startedAt } : {}) });
   await chrome.storage.session.set({ scan: { running: false } });
-  chrome.alarms.clear("scan");
   chrome.action.setBadgeText({ text: "" });
   scan = null;
 }
 
 function startScan() {
   if (scan) return;
+  stayAwake();
   runScan().catch(async (error) => {
     console.error(error);
     scan = null;
-    chrome.alarms.clear("scan");
     chrome.action.setBadgeText({ text: "" });
     await chrome.storage.session.set({ scan: { running: false } });
-  });
+  }).finally(rest);
 }
 
-// Called by the alarm and by a dashboard that opens during a scan. If the browser
-// ended this worker in the meantime, the scan begins again; its results are saved.
-async function resumeScan() {
+// Called by the alarm and by a dashboard that opens. If the browser ended this
+// worker in the meantime, unfinished work begins again; a scan's results are saved.
+async function resume() {
   const { scan: status } = await chrome.storage.session.get("scan");
   if (status?.running) startScan();
+  for (const [id, { state }] of Object.entries(await jobs)) if (state !== "failed") finish(id);
 }
-chrome.alarms.onAlarm.addListener(resumeScan);
+chrome.alarms.onAlarm.addListener(resume);
 
 // ---------------------------------------------------------------------------
 // Keeping the list current between scans
@@ -248,7 +285,7 @@ async function readNews(signal, attempts) {
   const api = createApi(signal, attempts);
   const read = [];
   await readHistory({
-    request: (...query) => api("browse", ...query),
+    request: (...query) => api.call("browse", ...query),
     // An entry keeps the time at which watching began, so look half a day further back.
     since: last ? Math.floor(last / 1000) - 43200 : Infinity,
     onPage: (page) => {
@@ -270,49 +307,80 @@ async function refresh() {
   refreshing = null;
 }
 
-// Reports the video as watched to the end, the way YouTube's own player does, and
-// succeeds only once the History itself shows a full bar.
+// ---------------------------------------------------------------------------
+// Marking a video as watched
+// ---------------------------------------------------------------------------
+
+async function setJob(id, job) {
+  const all = await jobs;
+  if (job) all[id] = { ...job, title: (await library).get(id)?.title ?? all[id]?.title ?? "" };
+  else delete all[id];
+  await chrome.storage.session.set({ finishing: all });
+}
+
+// Only the History itself decides whether a video counts as watched.
+async function hasFullBar(id, signal) {
+  try {
+    return (await readNews(signal, 2)).find((video) => video.id === id)?.progress === 100;
+  } catch {
+    signal.throwIfAborted();
+    return false; // The next look may succeed.
+  }
+}
+
+// Reports one viewing from the first second to the last, the way YouTube's player
+// does, and returns whether the History then shows a full bar.
+async function view(id, signal, inRealTime) {
+  const api = createApi(signal, 5);
+  const { playbackTracking: tracking } = await api.call("player", { videoId: id });
+  const [playback, watchtime] = [tracking?.videostatsPlaybackUrl?.baseUrl, tracking?.videostatsWatchtimeUrl?.baseUrl];
+  // YouTube signs these addresses for each video, and only for videos the account can open.
+  const length = watchtime && (Number(new URL(watchtime).searchParams.get("len")) || (await library).get(id)?.duration);
+  if (!playback || !length) throw new ScanError("unavailable");
+
+  const session = { ver: 2, cpn: crypto.randomUUID().replaceAll("-", "").slice(0, 16) };
+  const piece = Math.ceil(inRealTime ? Math.min(30, length / 4) : length / 4);
+  const startedAt = Date.now();
+  await api.report(playback, { ...session, cmt: 0, rt: 0 });
+  for (let from = 0; from < length; from += piece) {
+    const to = Math.min(length, from + piece);
+    if (inRealTime) {
+      await setJob(id, { state: "watching", left: length - from });
+      await pause(startedAt + to * 1000 - Date.now(), signal);
+    }
+    await api.report(watchtime, { ...session, st: from, et: to, cmt: to, rt: to, state: to < length ? "playing" : "paused" });
+    if (inRealTime && await hasFullBar(id, signal)) return true;
+  }
+  for (let look = 0; look < 6; look += 1) {
+    await pause(1000, signal);
+    if (await hasFullBar(id, signal)) return true;
+  }
+  return false;
+}
+
 async function finish(id) {
+  if (finishing.has(id)) return;
   const controller = new AbortController();
   const { signal } = controller;
   finishing.set(id, controller);
+  stayAwake();
   try {
-    await allowRequests();
-    const api = createApi(signal, 3);
-    // YouTube signs these addresses for each video, and only for videos the account can open.
-    const getAddresses = async () => {
-      const { playbackTracking: tracking } = await api("player", { videoId: id });
-      return [tracking?.videostatsPlaybackUrl?.baseUrl, tracking?.videostatsWatchtimeUrl?.baseUrl];
-    };
-    let addresses = await getAddresses();
-    if (!addresses.every(Boolean)) return { ok: false, reason: "unavailable" };
+    await setJob(id, { state: "waiting" });
     await pause(UNDO_MS, signal);
-    finishing.delete(id);
-
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (attempt) addresses = await getAddresses();
-      const playback = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
-      for (const [index, address] of addresses.entries()) {
-        const url = new URL(address);
-        url.host = "www.youtube.com";
-        const length = Number(url.searchParams.get("len")) || (await library).get(id)?.duration || 0;
-        const end = Math.max(1, length - 1);
-        const report = { ver: 2, cpn: playback, el: "detailpage", cmt: end, ...(index ? { st: 0, et: end } : {}) };
-        for (const [name, value] of Object.entries(report)) url.searchParams.set(name, value);
-        await fetch(url, { credentials: "include", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-      }
-      for (let look = 0; look < 4; look += 1) {
-        await pause(1000, signal);
-        const read = await readNews(signal, 2);
-        if (read.find((video) => video.id === id)?.progress === 100) return { ok: true };
-      }
-    }
-    return { ok: false };
+    await setJob(id, { state: "sending" });
+    await allowRequests();
+    // Most videos accept the whole viewing at once. For songs YouTube counts only
+    // time that has really passed. If several at a time are too many, one alone.
+    const done = await view(id, signal, false) || await view(id, signal, true) ||
+      await navigator.locks.request("view", { signal }, () => view(id, signal, true));
+    if (done) await setJob(id, { state: "done" });
+    await setJob(id, done ? null : { state: "failed", reason: "notRecorded" });
   } catch (error) {
-    if (signal.aborted) return { ok: false, reason: "undone" };
-    throw error;
+    if (!signal.aborted && !(error instanceof ScanError)) console.error(error);
+    await setJob(id, signal.aborted ? null : { state: "failed", reason: error instanceof ScanError ? error.message : "refused" });
   } finally {
     finishing.delete(id);
+    rest();
   }
 }
 
@@ -323,10 +391,10 @@ async function finish(id) {
 const actions = {
   scan: () => startScan(),
   stop: () => scan?.controller.abort(new Error("stopped")),
-  resume: resumeScan,
+  resume,
   refresh,
-  finish: ({ id }) => finish(id),
-  undoFinish: ({ id }) => finishing.get(id)?.abort(new Error("undone")),
+  finish: ({ id }) => { finish(id); },
+  stopFinish: ({ id }) => finishing.get(id)?.abort(new Error("stopped")),
   async remove({ ids }) {
     const videos = await library;
     ids.forEach((id) => remove(videos, id));
@@ -344,8 +412,8 @@ const actions = {
     return { ok: true, added };
   },
   async reset() {
-    scan?.controller.abort(new Error("stopped"));
-    while (scan) await new Promise((resolve) => setTimeout(resolve, 20));
+    for (const controller of [scan?.controller, ...finishing.values()]) controller?.abort(new Error("stopped"));
+    while (scan || finishing.size) await new Promise((resolve) => setTimeout(resolve, 20));
     (await library).clear();
     await chrome.storage.local.clear();
   }

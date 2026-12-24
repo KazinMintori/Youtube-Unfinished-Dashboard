@@ -31,12 +31,18 @@ export async function launch(server, options = {}) {
 
 const text = (page, selector) => page.$eval(selector, (node) => node.textContent);
 const stored = (page) => page.evaluate(() => chrome.storage.local.get());
-const finished = (page) => page.waitForFunction(async () => !(await chrome.storage.session.get("scan")).scan?.running &&
-  document.querySelector("#outcome").textContent);
-async function scan(page) {
+const finished = (page, timeout = 20000) => page.waitForFunction(async () => !(await chrome.storage.session.get("scan")).scan?.running &&
+  document.querySelector("#outcome").textContent, { timeout });
+async function scan(page, timeout) {
   await page.click("#scan");
   await page.waitForFunction(() => !document.querySelector("#activity").hidden);
-  await finished(page);
+  await finished(page, timeout);
+}
+const message = (page, part, timeout = 20000) => page.waitForFunction((wanted) =>
+  !document.querySelector("#toast").hidden && document.querySelector("#toast span").textContent.includes(wanted), { timeout }, part);
+async function endWorker(browser) {
+  const worker = await browser.waitForTarget((item) => item.type() === "service_worker");
+  await (await worker.worker()).close();
 }
 
 // 5,000 watched videos over two years: 1 in 50 unfinished.
@@ -99,55 +105,116 @@ const checks = {
 
   async "a video can be marked as watched, and the list follows YouTube"() {
     const history = makeHistory();
+    Object.assign(history[57], { progress: 98, resumeAt: 0 }); // Stopped in the credits: no position left.
     history[107].membersOnly = true;
     const server = await startServer(history, { latency: 60 });
     const { browser, page } = await launch(server, { headless: true });
     try {
       const titles = () => page.$$eval(".card .title", (nodes) => nodes.map((node) => node.textContent));
-      const message = (part) => page.waitForFunction((wanted) => document.querySelector("#toast span").textContent.includes(wanted), {}, part);
       await scan(page);
       assert.match(await text(page, "#members"), /^1 video on your list is now members-only/);
 
       // Undo in time: nothing reaches YouTube.
       await page.click(".card .finish");
-      await message("Marking as watched: Video 7");
+      await message(page, "Marking as watched: Video 7");
       await page.click("#undo");
       await page.waitForFunction(() => !document.querySelector(".busy"));
       assert.deepEqual(server.reports, []);
 
+      // Two at a time, one of them almost at the end.
       await page.click(".card .finish");
-      await message("YouTube now shows it as watched: Video 7");
-      assert.equal(history[7].progress, 100);
-      assert.deepEqual(new Set(server.reports), new Set([videoId(7)]));
-      await page.waitForFunction(() => document.querySelector(".card .title").textContent === "Video 57");
+      await page.click(".card:nth-child(2) .finish");
+      await page.waitForFunction(() => document.querySelectorAll(".busy").length === 2);
+      await page.waitForFunction(() => document.querySelector(".card .title").textContent === "Video 107");
+      await message(page, "YouTube now shows it as watched");
+      assert.deepEqual([history[7].progress, history[57].progress], [100, 100]);
+      assert.deepEqual(new Set(server.reports), new Set([videoId(7), videoId(57)]));
 
       // YouTube gives no address for a video this account cannot open.
       await page.click('[data-group="members"]');
       assert.deepEqual(await titles(), ["Video 107"]);
       await page.click(".card .finish");
-      await message("cannot be marked");
+      await message(page, "cannot be marked");
+      assert.equal(await text(page, ".card .left"), "Not marked as watched");
       await page.click("#undo");
       await page.waitForFunction(() => document.querySelectorAll(".card").length !== 1);
 
-      // YouTube accepts the reports but never records them: three attempts, no false success.
-      server.records = false;
-      server.reports.length = 0;
-      await page.click('[data-group="all"]');
-      await page.click(".card .finish");
-      await page.waitForFunction(() => document.querySelector("#toast span").textContent.includes("did not record"), { timeout: 40000 });
-      assert.equal(server.reports.length, 6);
-      assert.equal(await text(page, ".card .title"), "Video 57");
-      assert.equal(await text(page, "#undo"), "Open the end");
-
       // Watched elsewhere: the card goes as soon as the dashboard is looked at again.
-      Object.assign(history[57], { progress: 100, at: Date.now() / 1000 });
+      Object.assign(history[157], { progress: 100, at: Date.now() / 1000 });
       server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
       await new Promise((done) => setTimeout(done, 3000));
       const [posts, started] = [server.posts, Date.now()];
       await page.evaluate(() => dispatchEvent(new Event("focus")));
-      await page.waitForFunction(() => document.querySelector(".card .title").textContent === "Video 157");
+      await page.waitForFunction(() => document.querySelector(".card .title").textContent === "Video 207");
       assert.ok(Date.now() - started < 3000);
       assert.ok(server.posts - posts <= 2, `${server.posts - posts} requests for an update`);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "a song counts only in real time, even without its worker and the dashboard"() {
+    const history = makeHistory();
+    for (const [index, duration] of [[7, 16], [57, 12]]) Object.assign(history[index], { song: true, duration, progress: 1, resumeAt: 0 });
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      await page.click(".card .finish");
+      await page.click(".card:nth-child(2) .finish");
+      await message(page, "only after its full length", 30000);
+      assert.match(await text(page, ".card .left"), /^Marking, \d+ sec left$/);
+      assert.equal(history[7].progress, 1);
+      // Stop one of them. The other goes on without the dashboard, and after its worker has ended.
+      await page.click(".card:nth-child(2) .remove");
+      await page.waitForFunction(() => document.querySelectorAll(".busy").length === 1);
+      await endWorker(browser);
+      await page.evaluate(() => chrome.alarms.create("resume", { when: Date.now() + 1000, periodInMinutes: 0.5 }));
+      const url = page.url();
+      const other = await browser.newPage();
+      await page.close();
+      for (let wait = 0; wait < 180 && history[7].progress !== 100; wait += 1) await new Promise((done) => setTimeout(done, 250));
+      assert.equal(history[7].progress, 100);
+      assert.equal(history[57].progress, 1);
+      await other.goto(url);
+      await other.waitForFunction(() => document.querySelector(".card .title")?.textContent === "Video 57" && !document.querySelector(".busy"));
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "marking as watched never reports a false success, and each failure says why"() {
+    const history = makeHistory();
+    Object.assign(history[7], { song: true, duration: 4, progress: 1, resumeAt: 0 });
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      const failed = () => page.waitForFunction(() => document.querySelector(".failed .left")?.textContent === "Not marked as watched", { timeout: 60000 });
+
+      // Watch history is turned off: the reports are accepted but never recorded.
+      server.records = false;
+      await page.click(".card .finish");
+      await failed();
+      await message(page, "Check that your watch history is turned on");
+      server.records = true;
+
+      // Signed out in the meantime.
+      server.signedIn = false;
+      await page.click("#undo"); // "Try again"
+      await message(page, "not signed in", 30000);
+      await failed();
+      server.signedIn = true;
+
+      // YouTube does not answer.
+      server.fail = () => 503;
+      await page.click(".card .finish");
+      await message(page, "could not be reached", 60000);
+      server.fail = null;
+      assert.equal(history[7].progress, 1);
+      assert.equal(await text(page, ".card .title"), "Video 7");
+
+      await page.click("#undo"); // "Try again", and now it works.
+      await page.waitForFunction(() => document.querySelector(".card .title").textContent === "Video 57", { timeout: 60000 });
+      assert.equal(history[7].progress, 100);
       assert.deepEqual(server.problems, []);
     } finally { await browser.close(); server.close(); }
   },
@@ -157,9 +224,10 @@ const checks = {
     const server = await startServer(history, { latency: 60 });
     const { browser, page } = await launch(server, { headless: true });
     try {
-      // One reply in nine is a server error or a dropped connection.
+      // One reply in nine is a server error or a dropped connection. After an error the
+      // browser itself holds back an extension's requests, so this takes up to half a minute.
       server.fail = (count) => count % 9 === 0 ? (count % 2 ? 503 : "drop") : null;
-      await scan(page);
+      await scan(page, 60000);
       assert.equal((await stored(page)).lastScan.outcome, "complete");
       assert.equal((await stored(page)).videos.length, 100);
 
@@ -227,21 +295,17 @@ const checks = {
     const server = await startServer(history, { latency: 250 });
     const { browser, page } = await launch(server, { headless: true });
     try {
-      const endWorker = async () => {
-        const worker = await browser.waitForTarget((item) => item.type() === "service_worker");
-        await (await worker.worker()).close();
-      };
       await page.evaluate(() => chrome.storage.local.set({ videos: [{ id: "oldsavedone", title: "From version 2", channel: "C",
         url: "https://www.youtube.com/watch?v=oldsavedone", thumbnail: "x", progress: 33, discoveredAt: "2026-11-26T00:00:00.000Z" }] }));
-      await endWorker();
+      await endWorker(browser);
       await page.click("#scan");
       // Results are saved during the scan, so a worker that ends loses nothing.
       await page.waitForFunction(async () => (await chrome.storage.local.get("videos")).videos.length > 1);
-      await endWorker();
+      await endWorker(browser);
       const partial = (await stored(page)).videos.length;
       assert.ok(partial > 1 && partial < 101, `${partial} videos saved`);
       // The dashboard is closed. Only the alarm is left to continue; bring it forward.
-      await page.evaluate(() => chrome.alarms.create("scan", { when: Date.now() + 1000, periodInMinutes: 0.5 }));
+      await page.evaluate(() => chrome.alarms.create("resume", { when: Date.now() + 1000, periodInMinutes: 0.5 }));
       const url = page.url();
       const other = await browser.newPage();
       await page.close();

@@ -44,7 +44,7 @@ Search by title or channel, and sort by most recently watched, least time left, 
 
 Each card has two buttons:
 
-- **✓ marks the video as watched on YouTube.** The red bar in your YouTube history becomes full. You have five seconds to undo it. After that YouTube forgets the old position, so it cannot be restored. The extension then checks your history, tries again if necessary, and reports success only when the bar there really is full. If YouTube still has not recorded it, the extension offers to open the last seconds of the video so that YouTube's own player finishes it.
+- **✓ marks the video as watched on YouTube.** The red bar in your YouTube history becomes full. You have five seconds to undo it, and after that the old position is gone. The extension then checks your history and reports success only when the bar there really is full. Most videos take a few seconds. For songs, YouTube counts only time that has really passed, so the extension reports the viewing in the background for the length of the song, and the card shows the time left. You can close the dashboard meanwhile, but not the browser.
 - **× removes the video from this list** and changes nothing on YouTube. It can be undone from the message that follows, or later from the Removed group.
 
 ![A removed video with the option to undo](docs/images/undo.webp)
@@ -81,6 +81,7 @@ Memory was measured in Chrome with a simulated history of 40,000 videos. The ext
 
 - YouTube keeps playback positions for about a year. An older unfinished video can be listed only if YouTube still reports its position, or if an earlier scan saved it.
 - A members-only video can be marked as watched only if your account can open it. For other videos YouTube issues no address to report to, and the extension says so.
+- If your watch history is paused, YouTube records nothing, so videos cannot be marked as watched.
 - Marking a video as watched moves it to the top of your YouTube history, as watching it would.
 - Shorts are left out because YouTube stores no position for them.
 - YouTube has no public interface for watch history. The extension uses the one YouTube's own website uses, which may change without notice. If that happens, scans report an error and your list stays as it is.
@@ -95,7 +96,7 @@ Your list is stored in your browser and nowhere else. The extension has no serve
 | Access to `www.youtube.com` | To request your watch history and, when you press ✓, to report a video as watched |
 | `cookies` | YouTube expects each history request to be signed with a value from your sign-in cookie. The extension reads that cookie, computes the signature and sends it only to `www.youtube.com`. The cookie is never stored. |
 | `declarativeNetRequestWithHostAccess` | YouTube refuses requests that come from an extension's address. This sets the `Origin` header on the extension's own requests and affects no others. |
-| `alarms` | To resume a scan that the browser interrupted |
+| `alarms` | To resume work that the browser interrupted |
 | `storage` | To keep your list and settings |
 
 A backup file contains your list, so treat it as you would your watch history.

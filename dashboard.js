@@ -15,11 +15,12 @@ let sort = "recent";
 let limit = PAGE;
 let pending = 0;
 let undo = null;
-const busy = new Set(); // Videos being marked as watched.
+let jobs = {}; // Videos being marked as watched, as reported by the background worker.
 let toastTimer;
 const cards = new Map();
 
-const send = (message) => chrome.runtime.sendMessage(message).catch(() => ({ ok: false }));
+const send = async (message) => await chrome.runtime.sendMessage(message).catch(() => null) || { ok: false };
+const isBusy = (id) => jobs[id] !== undefined && jobs[id].state !== "failed";
 const isActive = (entry) => !["missing", "removed"].includes(entry.group);
 const isShown = (entry, name) => name === "all" ? isActive(entry)
   : name === "members" ? isActive(entry) && entry.membersOnly === true : entry.group === name;
@@ -39,7 +40,7 @@ const orders = {
 function createCard(id) {
   const card = $("#card").content.firstElementChild.cloneNode(true);
   card.querySelector(".finish").addEventListener("click", () => finish(id));
-  card.querySelector(".remove").addEventListener("click", () => changeOne(id));
+  card.querySelector(".remove").addEventListener("click", () => isBusy(id) ? send({ type: "stopFinish", id }) : changeOne(id));
   // Small 16:9 image first; the larger one only for dense screens.
   const image = card.querySelector("img");
   image.src = `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
@@ -54,8 +55,9 @@ function clock(seconds) {
 }
 
 function updateCard(card, entry) {
-  card.classList.toggle("busy", busy.has(entry.id));
-  const signature = [language, entry.title, entry.channel, entry.progress, entry.resumeAt, entry.duration, entry.membersOnly, entry.group].join("\n");
+  const job = jobs[entry.id];
+  const busy = isBusy(entry.id);
+  const signature = [language, entry.title, entry.channel, entry.progress, entry.resumeAt, entry.duration, entry.membersOnly, entry.group, job?.state, job?.left].join("\n");
   if (card.signature === signature) return;
   card.signature = signature;
   const title = entry.title || t("untitled");
@@ -69,20 +71,25 @@ function updateCard(card, entry) {
   card.querySelector(".length").textContent = entry.duration ? clock(entry.duration) : "";
   card.querySelector(".bar > span").style.width = `${Math.max(2, entry.progress)}%`;
   const percent = (entry.progress / 100).toLocaleString(language, { style: "percent" });
-  card.querySelector(".left").textContent = !entry.duration ? ""
+  card.classList.toggle("busy", busy);
+  card.classList.toggle("failed", job?.state === "failed");
+  card.querySelector(".left").textContent = job?.state === "failed" ? t("notMarked")
+    : job?.left ? t("markingLeft", { time: formatDuration(job.left) })
+    : busy ? t("marking")
+    : !entry.duration ? ""
     : entry.resumeAt ? t("left", { time: formatDuration(timeLeft(entry)) })
       : t("length", { time: formatDuration(entry.duration) });
   card.querySelector(".percent").textContent = t("watched", { percent });
   const finishButton = card.querySelector(".finish");
-  finishButton.hidden = !isActive(entry);
+  finishButton.hidden = busy || !isActive(entry);
   finishButton.title = t("finish");
   finishButton.setAttribute("aria-label", t("finishTitle", { title }));
   const button = card.querySelector(".remove");
   const removed = entry.group === "removed";
   button.classList.toggle("text", removed);
   button.textContent = removed ? t("putBack") : "×";
-  button.title = removed ? "" : t("remove");
-  button.setAttribute("aria-label", t(removed ? "putBackTitle" : "removeTitle", { title }));
+  button.title = removed ? "" : t(busy ? "stop" : "remove");
+  button.setAttribute("aria-label", t(busy ? "stopTitle" : removed ? "putBackTitle" : "removeTitle", { title }));
 }
 
 function renderList() {
@@ -201,23 +208,24 @@ async function changeOne(id) {
 }
 
 async function finish(id) {
-  if (busy.has(id)) return;
-  const { title: name, duration } = videos.find((entry) => entry.id === id);
-  const title = name || t("untitled");
-  busy.add(id);
-  renderList();
-  const cancel = () => send({ type: "undoFinish", id });
-  toast(t("finishing", { title }), ["undo", cancel]);
-  // The report goes to YouTube after five seconds and cannot be taken back.
-  setTimeout(() => { if (undo === cancel) $("#undo").hidden = true; }, 5000);
-  const { ok, reason } = await send({ type: "finish", id });
-  busy.delete(id);
-  renderList();
-  if (ok) toast(t("finished", { title }));
-  else if (reason === "unavailable") toast(t("finishUnavailable"), ["removeOne", () => changeOne(id)]);
-  // Last resort: YouTube's own player reaches the end by itself, and the list follows.
-  else if (reason !== "undone") toast(t("finishFailed"), ["openEnd", () =>
-    window.open(`https://www.youtube.com/watch?v=${id}&t=${Math.max(0, duration - 5)}s`, "_blank", "noopener")]);
+  if (!(await send({ type: "finish", id })).ok) toast(t("failed"));
+}
+
+// Says what has changed about the videos being marked as watched.
+function announce(before, after) {
+  for (const id of Object.keys({ ...before, ...after })) {
+    const { state, title: name, left, reason } = after[id] || {};
+    if (state === before[id]?.state) continue;
+    const title = name || t("untitled");
+    if (state === "waiting") toast(t("finishing", { title }), ["undo", () => send({ type: "stopFinish", id })]);
+    else if (state === "sending") toast(t("finishing", { title }));
+    else if (state === "watching") toast(t("finishSlow", { title, time: formatDuration(left) }));
+    else if (state === "done") toast(t("finished", { title }));
+    else if (reason === "unavailable") toast(t("finishUnavailable"), ["removeOne", () => changeOne(id)]);
+    else if (state === "failed") {
+      toast(t(reason === "signedOut" ? "signedOut" : reason === "notRecorded" ? "finishFailed" : "finishRefused"), ["tryAgain", () => finish(id)]);
+    } else if (before[id].state === "waiting") $("#toast").hidden = true;
+  }
 }
 
 $("#scan").addEventListener("click", async () => {
@@ -325,11 +333,12 @@ function classify() {
   videos.forEach((entry) => { entry.group = group(entry, completeScan); });
 }
 
-function readState({ videos: list, completeScan: complete, lastScan: last, settings, scan: status }) {
+function readState({ videos: list, completeScan: complete, lastScan: last, settings, scan: status, finishing }) {
   if (list !== undefined) videos = [...fromArray(list.newValue).values()];
   if (complete !== undefined) completeScan = complete.newValue || 0;
   if (last !== undefined) lastScan = last.newValue || null;
   if (status !== undefined) scan = status.newValue || { running: false };
+  if (finishing !== undefined) jobs = finishing.newValue || {};
   if (list !== undefined || complete !== undefined) classify();
   if (settings !== undefined) {
     useLanguage(settings.newValue?.language);
@@ -340,17 +349,18 @@ function readState({ videos: list, completeScan: complete, lastScan: last, setti
 chrome.storage.onChanged.addListener((changes) => {
   readState(changes);
   scheduleRender();
+  if (changes.finishing) announce(changes.finishing.oldValue || {}, jobs);
 });
 
 const stored = {
   ...await chrome.storage.local.get({ videos: [], completeScan: 0, lastScan: null, settings: {} }),
-  ...await chrome.storage.session.get({ scan: { running: false } })
+  ...await chrome.storage.session.get({ scan: { running: false }, finishing: {} })
 };
 useTheme(document.documentElement.dataset.theme);
 readState(Object.fromEntries(Object.entries(stored).map(([key, value]) => [key, { newValue: value }])));
 render();
 
-if (scan.running) send({ type: "resume" });
+if (scan.running || Object.keys(jobs).length) send({ type: "resume" });
 
 // Coming back from a video shows at once what was watched. YouTube needs a few
 // seconds to record the end of a video, so look a second time shortly after.

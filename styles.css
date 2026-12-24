@@ -118,15 +118,17 @@ select { padding: 0 10px; }
 .finish { margin-right: -8px; padding: 0; font: 600 15px/1 "Segoe UI Symbol", system-ui, sans-serif; }
 .finish:hover, .remove:hover { background: var(--raised); color: var(--text); }
 .remove.text { width: auto; padding: 0 8px; border-radius: 8px; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
-.busy { opacity: .45; pointer-events: none; }
+.busy .thumb { opacity: .45; }
+.busy .percent, .failed .percent { visibility: hidden; }
+.failed .left { color: var(--accent); }
 
 .empty { margin: 8px 0 56px; padding: 72px 24px; border: 1px dashed var(--line-strong); border-radius: 14px; text-align: center; }
 .empty h2 { margin-bottom: 8px; font-size: 20px; }
 .empty p { max-width: 460px; margin: 0 auto; color: var(--soft); }
 .foot { padding: 18px 0 24px; border-top: 1px solid var(--line); color: var(--soft); font-size: 13px; }
 
-.toast { position: fixed; left: 50%; bottom: 24px; z-index: 3; display: flex; align-items: center; gap: 16px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 18px; translate: -50%; border-radius: 10px; background: var(--text); color: var(--page); }
-.toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast { position: fixed; left: 50%; bottom: 24px; z-index: 3; display: flex; align-items: center; gap: 16px; width: max-content; max-width: min(560px, calc(100vw - 32px)); padding: 10px 18px; translate: -50%; border-radius: 10px; background: var(--text); color: var(--page); }
+.toast span { overflow-wrap: anywhere; }
 .toast .link { flex: none; font-weight: 700; text-decoration-color: currentColor; }
 
 dialog { width: min(480px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); }
@@ -157,8 +159,9 @@ menu { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); gap: 12px; padding-top: 16px; }
   .title { margin: 10px 10px 0; font-size: 14px; }
   .channel { margin: 4px 10px 8px; }
-  .facts { margin: auto 10px 0; }
-  .left:not(:empty) + .percent { visibility: hidden; }
+  .facts { gap: 4px; margin: auto 10px 0; }
+  .left:not(:empty) { flex: 1; min-width: 0; line-height: 1.2; }
+  .left:not(:empty) + .percent { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
