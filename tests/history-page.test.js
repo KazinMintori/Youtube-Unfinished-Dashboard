@@ -86,7 +86,10 @@ test("a loader that asks twice for the same place gets the videos only once", as
   const gone = new AbortController();
   const dropped = load({ continuation: token }, gone.signal).catch(() => null);
   gone.abort(); // Nobody reads this answer, so the next request gets it in full.
-  const [first, second] = await Promise.all([load({ continuation: token }), load({ continuation: token }), dropped]);
+  const both = Promise.all([load({ continuation: token }), load({ continuation: token })]);
+  // Requests sent together can be handled in either order.
+  const [first, second] = (await both).sort((a, b) => b.videos.length - a.videos.length);
+  await dropped;
   assert.ok(first.videos.length > 20);
   assert.equal(second.videos.length, 0);
   assert.equal(second.token, first.token);
