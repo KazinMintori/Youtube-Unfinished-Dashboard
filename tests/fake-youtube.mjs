@@ -28,7 +28,7 @@ const continuation = (token) => ({ continuationItemRenderer: {
   continuationEndpoint: { continuationCommand: { token } } } });
 
 // history: [{ at, id, progress, ... }], in any order.
-export function fakeYouTube(history, { pageSize = 100, render = lockup, sign = (cursor) => writeCursor(cursor), dropToken = false } = {}) {
+export function fakeYouTube(history, { pageSize = 100, render = lockup, sign = (cursor) => writeCursor(cursor) } = {}) {
   const entries = [...history].sort((a, b) => b.at - a.at);
   const server = { requests: 0, masks: [] };
   server.browse = (body, mask) => {
@@ -40,16 +40,24 @@ export function fakeYouTube(history, { pageSize = 100, render = lockup, sign = (
       const limit = cursor.seconds + cursor.nanos / 1e9;
       while (index < entries.length && entries[index].at >= limit) index += 1;
     }
-    const page = entries.slice(index, index + pageSize);
+    // Seen on the real one: every viewing takes up room, a video is shown once per day,
+    // and a page that comes out short for this reason ends without a token.
+    const page = [];
+    const shown = new Set();
+    for (const room = index + pageSize * 1.25; index < Math.min(room, entries.length) && page.length < pageSize; index += 1) {
+      const key = `${Math.floor(entries[index].at / 86400)} ${entries[index].id}`;
+      if (!shown.has(key)) page.push(entries[index]);
+      shown.add(key);
+    }
     const sections = [];
     for (const entry of page) {
       const day = Math.floor(entry.at / 86400);
-      if (sections.at(-1)?.day !== day) sections.push({ day, itemSectionRenderer: { contents: [] } });
+      if (sections.at(-1)?.day !== day) sections.push({ day, itemSectionRenderer: {
+        header: { itemSectionHeaderRenderer: { title: { simpleText: `Day ${day}` } } }, contents: [] } });
       sections.at(-1).itemSectionRenderer.contents.push(render(entry, mask));
     }
     sections.forEach((section) => delete section.day);
-    // Seen on the real one: a day that fills the whole page ends without a token.
-    if (index + pageSize < entries.length && !(dropToken && sections.length === 1)) {
+    if (index < entries.length && page.length === pageSize) {
       const last = page.at(-1).at;
       const cursor = { seconds: Math.floor(last), nanos: Math.round((last % 1) * 1e9), sections: sections.length };
       const token = sign(cursor);

@@ -277,15 +277,19 @@ function useTheme(name) {
   $(`[name="theme"][value="${name}"]`).checked = true;
 }
 
-$("#settings").addEventListener("click", () => $("#settingsDialog").showModal());
+const readBars = async () => (await chrome.storage.local.get({ bars: {} })).bars;
+$("#settings").addEventListener("click", async () => {
+  $("#settingsDialog").showModal();
+  $("#bars").textContent = t("barsKept", { count: Object.keys(await readBars()).length });
+});
 $(".themes").addEventListener("change", ({ target }) => {
   localStorage.theme = target.value;
   useTheme(target.value);
 });
 
-$("#export").addEventListener("click", () => {
+$("#export").addEventListener("click", async () => {
   const backup = { format: "youtube-unfinished-dashboard", version: 2, savedAt: new Date().toISOString(),
-    videos: videos.map(({ group: _, ...entry }) => entry) };
+    videos: videos.map(({ group: _, ...entry }) => entry), bars: await readBars() };
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 1)], { type: "application/json" }));
   link.download = `youtube-unfinished-${backup.savedAt.slice(0, 10)}.json`;

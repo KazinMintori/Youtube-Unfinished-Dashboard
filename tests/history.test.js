@@ -93,7 +93,7 @@ test("an unfamiliar token format falls back to following YouTube's own tokens", 
   assert.equal(complete, true);
 });
 
-test("days that fill a page and end without a token do not end the scan", async () => {
+test("pages cut short by repeated viewings do not end the scan", async () => {
   for (let seed = 1; seed <= 100; seed += 1) {
     const next = random(seed);
     const history = [];
@@ -102,13 +102,14 @@ test("days that fill a page and end without a token do not end the scan", async 
     let at = NOW - next() * 3600;
     for (let index = 0; index < count; index += 1) {
       history.push({ at, id: videoId(index), progress: 50 });
-      // Crowded days with hundreds of entries among ordinary ones, and long breaks.
+      // On crowded days one video is opened again and again. There are ordinary days and long breaks too.
+      if (Math.floor(at / (5 * DAY)) % 2) for (let again = next() * 2 - 1; again > 0; again -= 1) history.push({ at: at - again, id: "repeated___", progress: 50 });
       at -= Math.floor(at / (5 * DAY)) % 2 ? next() * 240 : next() < 0.99 ? next() * 9000 : next() * 200 * DAY;
     }
-    const { seen, complete, server } = await read(history, { pageSize, dropToken: true });
-    assert.equal(seen.size, history.length, `seed ${seed}`);
+    const { seen, complete, server } = await read(history, { pageSize });
+    assert.equal(seen.size, new Set(history.map((entry) => entry.id)).size, `seed ${seed}`);
     assert.equal(complete, true, `seed ${seed}`);
-    assert.ok(server.requests < 40 + (count / pageSize) * 5, `seed ${seed}: ${server.requests} requests for ${count} entries`);
+    assert.ok(server.requests < 40 + (history.length / pageSize) * 5, `seed ${seed}: ${server.requests} requests for ${history.length} viewings`);
   }
 });
 
@@ -231,11 +232,11 @@ test("an update reads only what is newer than the given time", async () => {
     assert.ok(youtube.requests <= most, `${youtube.requests} requests for ${newer} entries`);
   }
 
-  // A busy day ends the first page early. That matters only after an absence of days.
-  const busy = [...Array.from({ length: 400 }, (_, index) => ({ at: now - index * 60, id: `b${String(index).padStart(10, "0")}`, progress: 40 })),
+  // Repeated viewings end the first page early. That matters only after an absence of days.
+  const busy = [...Array.from({ length: 400 }, (_, index) => ({ at: now - index * 60, id: index % 2 ? "repeated___" : `b${String(index).padStart(10, "0")}`, progress: 40 })),
     ...history.map((entry) => ({ ...entry, at: entry.at - 30000 }))];
-  for (const [days, wanted, most] of [[0.5, 100, 1], [10, 1200, 25]]) {
-    const youtube = fakeYouTube(busy, { dropToken: true });
+  for (const [days, wanted, most] of [[0.5, 60, 1], [10, 1200, 25]]) {
+    const youtube = fakeYouTube(busy);
     const read = new Set();
     await readHistory({ request: async (body, mask) => youtube.browse(body, mask), now, since: now - days * DAY,
       onPage: (page) => page.videos.forEach((video) => read.add(video.id)) });

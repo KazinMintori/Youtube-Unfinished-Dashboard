@@ -1,5 +1,5 @@
 import { readHistory } from "./history.js";
-import { applyPage, fromArray, importBackup, putBack, remove, toArray } from "./library.js";
+import { addBars, applyPage, fromArray, importBackup, noteBars, putBack, remove, toArray } from "./library.js";
 
 const YOUTUBE = "https://www.youtube.com";
 const UNDO_MS = 5000;
@@ -11,11 +11,17 @@ const LONGEST_REPORT = 3600; // Seconds. YouTube ignores reports that cover seve
 const LONGEST_VIDEO = 86400; // and records no position beyond the first 24 hours of a video.
 const LONGEST_REAL_TIME = 1800; // Songs are short. Longer videos do not need the time to pass.
 
-let scan = null; // The running scan: { startedAt, controller }.
+let scan = null; // The running scan: { controller, reading }.
 let refreshing = null;
 let refreshedAt = 0;
 const finishing = new Map(); // id -> AbortController of each video being marked as watched.
-const library = chrome.storage.local.get("videos").then(({ videos }) => fromArray(videos));
+const bars = new Map(); // Loaded together with the library.
+let barsChanged = false;
+const library = chrome.storage.local.get(["videos", "bars"]).then((stored) => {
+  const videos = fromArray(stored.videos);
+  addBars(bars, stored.bars, toArray(videos));
+  return videos;
+});
 // What the dashboard shows about them: { id: { state, title, left?, reason? } }
 // where state is waiting, sending, watching, failed or, for a moment, done.
 const watched = new Map(); // id -> when its full bar was seen in the History.
@@ -25,10 +31,14 @@ const jobs = chrome.storage.session.get({ finishing: {} }).then((stored) => stor
 function takePage(videos, page, seen) {
   for (const video of page.videos) if (Date.now() - watched.get(video.id) < 120000) video.progress = 100;
   applyPage(videos, page, seen);
+  if (noteBars(bars, page.videos)) barsChanged = true;
 }
 
 async function save(extra = {}) {
-  await chrome.storage.local.set({ videos: toArray(await library), ...extra });
+  const videos = toArray(await library);
+  const changed = barsChanged && !scan?.reading; // A scan saves them once, at its end.
+  if (changed) barsChanged = false;
+  await chrome.storage.local.set({ videos, ...(changed ? { bars: Object.fromEntries(bars) } : {}), ...extra });
 }
 
 // The browser suspends an idle worker after 30 seconds. The alarm continues the
@@ -206,7 +216,7 @@ async function runScan() {
   const startedAt = Date.now();
   const controller = new AbortController();
   const { signal } = controller;
-  scan = { startedAt, controller };
+  scan = { controller, reading: true };
   const videos = await library;
   const { completeScan = 0 } = await chrome.storage.local.get("completeScan");
   const listed = [...videos.values()].filter((entry) => entry.removedAt === undefined && entry.seen >= completeScan).map((entry) => entry.id);
@@ -258,6 +268,7 @@ async function runScan() {
   }
   controller.abort(); // Ends requests other lanes still have open.
   await writes.catch(() => {});
+  scan.reading = false;
   const lastScan = { outcome, finishedAt: Date.now(), seconds: (Date.now() - startedAt) / 1000, read: read.size };
   // Only a complete scan proves that a saved video has left the History.
   await save({ lastScan, ...(outcome === "complete" ? { completeScan: startedAt } : {}) });
@@ -346,16 +357,19 @@ async function hasFullBar(id, signal) {
 }
 
 // Reports one viewing from the first second to the last, the way YouTube's player
-// does, and returns whether the History then shows a full bar.
-async function view(id, signal, inRealTime) {
+// does, and returns whether the History then shows a full bar. Every call is one more
+// viewing in the History, and too many of the same video make YouTube cut its page short.
+async function view(id, signal, again) {
   const api = createApi(signal, 5);
-  const { playbackTracking: tracking } = await api.call("player", { videoId: id });
+  const { playbackTracking: tracking, microformat } = await api.call("player", { videoId: id });
   const [playback, watchtime] = [tracking?.videostatsPlaybackUrl?.baseUrl, tracking?.videostatsWatchtimeUrl?.baseUrl];
   // YouTube signs these addresses for each video, and only for videos the account can open.
   const length = watchtime && (Number(new URL(watchtime).searchParams.get("len")) || (await library).get(id)?.duration);
   if (!playback || !length) throw new ScanError("unavailable");
   if (length > LONGEST_VIDEO) throw new ScanError("tooLong");
-  if (length > LONGEST_REAL_TIME) inRealTime = false;
+  // Most videos accept the whole viewing at once. For songs YouTube counts only time that has really passed.
+  const inRealTime = length <= LONGEST_REAL_TIME && (again || microformat?.playerMicroformatRenderer?.category === "Music");
+  if (again && !inRealTime) return false;
 
   const session = { ver: 2, cpn: crypto.randomUUID().replaceAll("-", "").slice(0, 16) };
   const piece = Math.ceil(Math.min(inRealTime ? 30 : LONGEST_REPORT, length / 4));
@@ -370,8 +384,9 @@ async function view(id, signal, inRealTime) {
     await api.report(watchtime, { ...session, st: from, et: to, cmt: to, rt: to, state: to < length ? "playing" : "paused" });
     if (inRealTime && await hasFullBar(id, signal)) return true;
   }
-  for (let look = 0; look < 6; look += 1) {
-    await pause(1000, signal);
+  // Some of YouTube's servers need up to a minute until they show the new bar.
+  for (const seconds of again ? [1, 2, 3, 4] : [1, 1, 1, 2, 3, 4, 8, 10, 15, 15]) {
+    await pause(seconds * 1000, signal);
     if (await hasFullBar(id, signal)) return true;
   }
   return false;
@@ -388,10 +403,8 @@ async function finish(id) {
     await pause(UNDO_MS, signal);
     await setJob(id, { state: "sending" });
     await allowRequests();
-    // Most videos accept the whole viewing at once. For songs YouTube counts only
-    // time that has really passed. If several at a time are too many, one alone.
-    const done = await view(id, signal, false) || await view(id, signal, true) ||
-      await navigator.locks.request("view", { signal }, () => view(id, signal, true));
+    // The second try is made in real time, and alone in case several at a time are too many.
+    const done = await view(id, signal, false) || await navigator.locks.request("view", { signal }, () => view(id, signal, true));
     if (done) await setJob(id, { state: "done" });
     await setJob(id, done ? null : { state: "failed", reason: "notRecorded" });
   } catch (error) {
@@ -412,6 +425,13 @@ const actions = {
   stop: () => scan?.controller.abort(new Error("stopped")),
   resume,
   refresh,
+  // Asked by YouTube's own pages. While YouTube is used, new bars are noted once an hour.
+  async bars({ ids }) {
+    await library;
+    const { newsRead = 0 } = await chrome.storage.local.get("newsRead");
+    if (Date.now() - Math.max(newsRead, refreshedAt) > 3600000) refresh();
+    return Object.fromEntries(ids.filter((id) => bars.has(id)).map((id) => [id, bars.get(id)]));
+  },
   finish: ({ id }) => { finish(id); },
   stopFinish: ({ id }) => finishing.get(id)?.abort(new Error("stopped")),
   async remove({ ids }) {
@@ -427,6 +447,8 @@ const actions = {
   async import({ backup }) {
     const added = importBackup(await library, backup);
     if (added === null) return { ok: false };
+    addBars(bars, backup.bars, backup.videos);
+    barsChanged = true;
     await save();
     return { ok: true, added };
   },
@@ -435,6 +457,7 @@ const actions = {
     while (scan || finishing.size) await new Promise((resolve) => setTimeout(resolve, 20));
     await refreshing; // It would save its results again.
     (await library).clear();
+    bars.clear();
     await chrome.storage.local.clear();
   }
 };
@@ -442,6 +465,7 @@ const actions = {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const action = Object.hasOwn(actions, message?.type) && actions[message.type];
   if (!action || sender.id !== chrome.runtime.id) return;
+  if (message.type !== "bars" && sender.origin !== location.origin) return; // YouTube's pages may only read.
   Promise.resolve(action(message)).then((result) => sendResponse(result || { ok: true }),
     (error) => { console.error(error); sendResponse({ ok: false }); });
   return true;

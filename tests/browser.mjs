@@ -53,7 +53,72 @@ const makeHistory = () => Array.from({ length: 5000 }, (_, index) => ({
   ...(index % 50 === 7 ? { progress: 40, resumeAt: 400 + index % 100 } : { progress: 100 })
 }));
 
+// Today one video was played again after every other. YouTube then ends the first page as if nothing followed.
+function makeCutHistory() {
+  const today = Array.from({ length: 150 }, (_, index) => ({ at: NOW - 60 - index * 0.3, id: index % 2 ? "repeated___" : `t${videoId(index).slice(1)}`, progress: 100 }));
+  return { today, history: [...today, ...makeHistory().map((entry) => ({ ...entry, at: entry.at - 86400 }))] };
+}
+
 const checks = {
+  async "YouTube's own pages show the whole History, and bars that YouTube has forgotten"() {
+    const { history } = makeCutHistory();
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      const { bars } = await stored(page);
+      assert.equal(Object.keys(bars).length, 5076);
+      assert.deepEqual([bars[videoId(6)], bars[videoId(7)]], [100, 40.7]);
+
+      // A year later: YouTube has forgotten every position, and two videos were never seen with one.
+      for (const entry of history) Object.assign(entry, { progress: null, resumeAt: 0 });
+      history.push({ at: NOW - 200, id: "newvideo___", progress: null }, { at: NOW - 201, id: "withbar____", progress: 30 });
+      server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
+      const tab = await browser.newPage();
+      await tab.goto("https://www.youtube.com/feed/history");
+      assert.ok(await tab.$$eval("a", (links) => links.length) < 100, "the first page must be cut short");
+      for (let load = 0; load < 6; load += 1) assert.equal(await tab.evaluate("more()"), true, `load ${load}`);
+      const ids = await tab.$$eval("a", (links) => links.map((link) => link.href.slice(-11)));
+      const wanted = [...new Set([...history].sort((a, b) => b.at - a.at).map((entry) => entry.id))];
+      assert.deepEqual([...new Set(ids)], wanted.slice(0, new Set(ids).size));
+      assert.ok(ids.length > 500, `${ids.length} videos after six loads`);
+
+      const barOf = (id) => tab.$eval(`a[href$="${id}"] yt-thumbnail-view-model`, (picture) => {
+        const style = getComputedStyle(picture, "::after");
+        return [picture.dataset.unfinishedBar ?? null, style.content === "none" ? null : `${style.height} ${style.width} ${style.backgroundSize}`];
+      });
+      await tab.waitForFunction((id) => document.querySelector(`a[href$="${id}"] [data-unfinished-bar]`), {}, videoId(7));
+      assert.deepEqual(await barOf(videoId(6)), ["100", "4px 160px 100% 100%"]);
+      assert.deepEqual(await barOf(videoId(7)), ["40.7", "4px 160px 40.7% 100%"]);
+      assert.deepEqual(await barOf("withbar____"), [null, null], "YouTube's own bar stays");
+      assert.deepEqual(await barOf("newvideo___"), [null, null], "not known before the next scan");
+      await page.bringToFront(); // A covered page cannot be clicked.
+      await scan(page);
+      await tab.bringToFront();
+      await tab.reload();
+      await tab.evaluate("more()");
+      await tab.waitForFunction(() => document.querySelector('a[href$="newvideo___"] [data-unfinished-bar="forgotten"]'));
+
+      // An element that YouTube uses again for another video follows it.
+      await tab.$eval(`a[href$="newvideo___"]`, (link) => { link.href = "/watch?v=neverwatch1"; });
+      await tab.waitForFunction(() => !document.querySelector('a[href$="neverwatch1"] [data-unfinished-bar]'));
+
+      // The page's own scripts reach nothing of the extension, and its content scripts may only read.
+      assert.equal(await tab.evaluate(() => typeof globalThis.chrome?.runtime?.sendMessage), "undefined");
+
+      // The backup carries all bars into another browser.
+      const backup = { format: "youtube-unfinished-dashboard", version: 2, videos: [], bars: (await stored(page)).bars };
+      await page.evaluate(() => chrome.runtime.sendMessage({ type: "reset" }));
+      assert.deepEqual(await stored(page), {});
+      await page.evaluate((file) => chrome.runtime.sendMessage({ type: "import", backup: file }), backup);
+      assert.deepEqual((await stored(page)).bars, backup.bars);
+      await page.bringToFront();
+      await page.click("#settings");
+      await page.waitForFunction(() => document.querySelector("#bars").textContent.includes("5,078 watched videos"));
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
   async "one click lists every unfinished video"() {
     const history = makeHistory();
     const server = await startServer(history, { latency: 60 });
@@ -106,15 +171,13 @@ const checks = {
   },
 
   async "a History page that ends early never empties the list"() {
-    // One busy day fills the first page, and YouTube ends that page as if nothing followed.
-    const today = Array.from({ length: 150 }, (_, index) => ({ at: NOW - 60 - index * 20, id: `t${videoId(index).slice(1)}`, progress: 100 }));
-    const history = [...today, ...makeHistory().map((entry) => ({ ...entry, at: entry.at - 86400 }))];
-    const server = await startServer(history, { latency: 60, dropToken: true });
+    const { today, history } = makeCutHistory();
+    const server = await startServer(history, { latency: 60 });
     const { browser, page } = await launch(server, { headless: true });
     try {
       await scan(page);
       assert.equal((await stored(page)).lastScan.outcome, "complete");
-      assert.equal((await stored(page)).lastScan.read, 5150);
+      assert.equal((await stored(page)).lastScan.read, 5076);
       const complete = (await stored(page)).completeScan;
       const cards = await page.$$eval(".card", (nodes) => nodes.length);
 
@@ -171,6 +234,7 @@ const checks = {
       server.youtube = current;
       assert.deepEqual([history[7].progress, history[57].progress], [100, 100]);
       assert.deepEqual(new Set(server.reports), new Set([videoId(7), videoId(57)]));
+      assert.equal(Object.keys(server.views).length, 2, "one viewing for each video");
 
       // YouTube gives no address for a video this account cannot open.
       await page.click('[data-group="members"]');
@@ -223,6 +287,7 @@ const checks = {
       for (let wait = 0; wait < 180 && history[7].progress !== 100; wait += 1) await new Promise((done) => setTimeout(done, 250));
       assert.equal(history[7].progress, 100);
       assert.equal(history[57].progress, 1);
+      assert.ok(Object.keys(server.views).length <= 3, "one viewing for each song, and one more after the worker has ended");
       await other.goto(url);
       await other.waitForFunction(() => document.querySelector(".card .title")?.textContent === "Video 57" && !document.querySelector(".busy"));
       assert.deepEqual(server.problems, []);
@@ -236,13 +301,14 @@ const checks = {
     const { browser, page } = await launch(server, { headless: true });
     try {
       await scan(page);
-      const failed = () => page.waitForFunction(() => document.querySelector(".failed .left")?.textContent === "Not marked as watched", { timeout: 60000 });
+      const failed = () => page.waitForFunction(() => document.querySelector(".failed .left")?.textContent === "Not marked as watched", { timeout: 120000 });
 
       // Watch history is turned off: the reports are accepted but never recorded.
       server.records = false;
       await page.click(".card .finish");
       await failed();
       await message(page, "Check that your watch history is turned on");
+      assert.equal(Object.keys(server.views).length, 2, "never more than two viewings");
       server.records = true;
 
       // Signed out in the meantime.

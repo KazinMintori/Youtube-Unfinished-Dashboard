@@ -34,7 +34,8 @@ const dictionaries = {
     noneText: "Your History has no unfinished videos.", noMatch: "No video matches.",
     export: "Save a backup", import: "Load a backup", imported: { one: "{count} video added from the backup.", other: "{count} videos added from the backup." },
     importFailed: "This file is not a valid backup.", reset: "Delete all data",
-    resetText: "Delete the saved list and settings of this extension? Your YouTube History is not affected.", cancel: "Cancel", delete: "Delete",
+    barsKept: { one: "The progress bar of {count} watched video is kept.", other: "The progress bars of {count} watched videos are kept." },
+    resetText: "Delete the saved list, progress bars and settings of this extension? Bars that YouTube itself has forgotten cannot be recovered. Your YouTube History is not affected.", cancel: "Cancel", delete: "Delete",
     privacy: "Your list stays in this browser.", failed: "That did not work. Please try again."
   },
   vi: {
@@ -72,7 +73,8 @@ const dictionaries = {
     noneText: "Lịch sử của bạn không có video nào xem dở.", noMatch: "Không có video nào khớp.",
     export: "Lưu bản sao", import: "Nạp bản sao", imported: "Đã thêm {count} video từ bản sao.",
     importFailed: "Tệp này không phải bản sao hợp lệ.", reset: "Xóa mọi dữ liệu",
-    resetText: "Xóa danh sách và cài đặt đã lưu của tiện ích? Lịch sử YouTube của bạn không bị ảnh hưởng.", cancel: "Hủy", delete: "Xóa",
+    barsKept: "Đang giữ thanh tiến độ của {count} video đã xem.",
+    resetText: "Xóa danh sách, thanh tiến độ và cài đặt đã lưu của tiện ích? Thanh nào YouTube đã quên thì không lấy lại được. Lịch sử YouTube của bạn không bị ảnh hưởng.", cancel: "Hủy", delete: "Xóa",
     privacy: "Danh sách chỉ nằm trong trình duyệt này.", failed: "Chưa thực hiện được. Hãy thử lại."
   },
   es: {
@@ -110,7 +112,8 @@ const dictionaries = {
     noneText: "Tu historial no tiene vídeos sin terminar.", noMatch: "Ningún vídeo coincide.",
     export: "Guardar una copia", import: "Cargar una copia", imported: { one: "{count} vídeo añadido desde la copia.", other: "{count} vídeos añadidos desde la copia." },
     importFailed: "Este archivo no es una copia válida.", reset: "Borrar todos los datos",
-    resetText: "¿Borrar la lista y los ajustes guardados de esta extensión? Tu historial de YouTube no cambia.", cancel: "Cancelar", delete: "Borrar",
+    barsKept: { one: "Se conserva la barra de progreso de {count} vídeo visto.", other: "Se conservan las barras de progreso de {count} vídeos vistos." },
+    resetText: "¿Borrar la lista, las barras de progreso y los ajustes guardados de esta extensión? Las barras que YouTube ya olvidó no se pueden recuperar. Tu historial de YouTube no cambia.", cancel: "Cancelar", delete: "Borrar",
     privacy: "Tu lista permanece en este navegador.", failed: "No funcionó. Inténtalo de nuevo."
   },
   ja: {
@@ -148,7 +151,8 @@ const dictionaries = {
     noneText: "履歴に見終わっていない動画はありません。", noMatch: "一致する動画はありません。",
     export: "バックアップを保存", import: "バックアップを読み込む", imported: "バックアップから {count} 本を追加しました。",
     importFailed: "有効なバックアップファイルではありません。", reset: "すべてのデータを削除",
-    resetText: "この拡張機能に保存された一覧と設定を削除しますか？YouTube の履歴には影響しません。", cancel: "キャンセル", delete: "削除",
+    barsKept: "視聴した動画 {count} 本の進行バーを保存しています。",
+    resetText: "この拡張機能に保存された一覧、進行バー、設定を削除しますか？YouTube 側で消えたバーは元に戻せません。YouTube の履歴には影響しません。", cancel: "キャンセル", delete: "削除",
     privacy: "一覧はこのブラウザ内にのみ保存されます。", failed: "うまくいきませんでした。もう一度お試しください。"
   }
 };

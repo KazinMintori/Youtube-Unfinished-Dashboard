@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyPage, fromArray, group, importBackup, putBack, remove, toArray } from "../library.js";
+import { addBars, applyPage, fromArray, group, importBackup, noteBars, putBack, remove, toArray } from "../library.js";
 
 const page = (videos, shorts = []) => ({ videos, shorts, from: 2000, to: 1000 });
 const video = (id, progress, more = {}) => ({ id: id.padEnd(11, "_"), title: id, channel: "c", duration: 100, progress,
@@ -74,6 +74,17 @@ test("only a complete scan moves a video to Not in History", () => {
   applyPage(library, page([], [key("s")]), 2); // Now served as a Short.
   assert.equal(group(library.get(key("a")), 2), "missing");
   assert.equal(group(library.get(key("s")), 2), "middle");
+});
+
+test("a bar once seen is kept for good", () => {
+  const bars = new Map();
+  assert.equal(noteBars(bars, [video("a", 50), video("b", 100), { ...video("c", 0), progress: null }]), true);
+  assert.equal(noteBars(bars, [video("a", 50), { ...video("b", 0), progress: null }, { ...video("c", 0), progress: null }]), false);
+  assert.deepEqual([...bars.values()], [50, 100, null]);
+  noteBars(bars, [video("a", 70)]); // Watched further.
+  // From a backup: fills what is missing or forgotten, and changes nothing else.
+  addBars(bars, { [key("a")]: 10, [key("c")]: 30, [key("d")]: null, bad: 5, [key("e")]: 101, [key("f")]: "9" }, [video("d", 20), video("g", 40)]);
+  assert.deepEqual(Object.fromEntries(bars), { [key("a")]: 70, [key("b")]: 100, [key("c")]: 30, [key("d")]: 20, [key("g")]: 40 });
 });
 
 test("groups follow progress", () => {

@@ -1,0 +1,13 @@
+[data-unfinished-bar]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 4px;
+  background: linear-gradient(#f03, #f03) 0 / var(--unfinished-bar) 100% no-repeat #717171;
+  pointer-events: none;
+}
+
+/* Watched, but YouTube forgot how far before the extension could note it. */
+[data-unfinished-bar="forgotten"]::after {
+  background: repeating-linear-gradient(90deg, #f03 0 10px, #717171 10px 15px);
+}

@@ -4,11 +4,42 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { createSecureServer } from "node:http2";
+import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeYouTube } from "./fake-youtube.mjs";
 
 export const COOKIE = "test-only-value";
+
+// What a tab gets that opens the History: drawn from the data in the document, then
+// from one zipped request for each token, in the elements YouTube uses.
+const historyTab = (json) => `<!doctype html><title>History</title><style>yt-thumbnail-view-model{display:block;position:relative;width:160px;height:90px;background:#999}</style>
+<body><script>var ytInitialData = ${JSON.stringify(json)};</script><script>
+  let token;
+  const draw = (list) => {
+    token = null;
+    for (const item of list) {
+      token = item.continuationItemRenderer?.continuationEndpoint.continuationCommand.token ?? token;
+      for (const { lockupViewModel: card } of item.itemSectionRenderer?.contents ?? []) {
+        const bar = card.contentImage.thumbnailViewModel.overlays[0].thumbnailBottomOverlayViewModel.progressBar;
+        document.body.insertAdjacentHTML("beforeend", "<a href='/watch?v=" + card.contentId + "'><yt-thumbnail-view-model>" +
+          (bar ? "<yt-thumbnail-overlay-progress-bar-view-model></yt-thumbnail-overlay-progress-bar-view-model>" : "") + "</yt-thumbnail-view-model></a>");
+      }
+    }
+  };
+  draw(window.ytInitialData.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents);
+  async function more() {
+    if (!token) return false;
+    const time = Math.floor(Date.now() / 1000);
+    const cookie = /SAPISID=([^;]+)/.exec(document.cookie)[1];
+    const hash = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(time + " " + cookie + " https://www.youtube.com"));
+    const body = new Blob([JSON.stringify({ continuation: token })]).stream().pipeThrough(new CompressionStream("gzip"));
+    const response = await fetch(new Request("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", { method: "POST", body: await new Response(body).arrayBuffer(),
+      headers: { "content-type": "application/json", "content-encoding": "gzip", authorization: "SAPISIDHASH " + time + "_" + [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("") } }));
+    draw((await response.json()).onResponseReceivedActions[0].appendContinuationItemsAction.continuationItems);
+    return true;
+  }
+</script>`;
 
 export async function startServer(history, { latency = 0, ...options } = {}) {
   const folder = mkdtempSync(join(tmpdir(), "unfinished-cert-"));
@@ -19,6 +50,10 @@ export async function startServer(history, { latency = 0, ...options } = {}) {
   const state = { youtube: fakeYouTube(history, options), signedIn: true, problems: [], reports: [], views: {}, records: true, posts: 0, open: 0, peak: 0, fail: null, latency };
   const sessions = new Set();
   const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (request, response) => {
+    if (request.method === "GET" && request.headers["sec-fetch-dest"] === "document") {
+      response.writeHead(200, { "content-type": "text/html" }).end(historyTab(state.youtube.browse({ browseId: "FEhistory" })));
+      return;
+    }
     if (request.method === "GET" && request.url === "/feed/history") {
       if (!(request.headers.cookie || "").includes(`SAPISID=${COOKIE}`)) state.problems.push("History page requested without the cookie");
       response.writeHead(200, { "content-type": "text/html" });
@@ -56,9 +91,12 @@ export async function startServer(history, { latency = 0, ...options } = {}) {
     }
     state.posts += 1;
     state.peak = Math.max(state.peak, ++state.open);
-    let body = "";
+    let body;
     try {
-      for await (const chunk of request) body += chunk;
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      body = Buffer.concat(chunks);
+      body = (request.headers["content-encoding"] === "gzip" ? gunzipSync(body) : body).toString();
     } catch {
       state.open -= 1; // The browser cancelled the request.
       return;
@@ -78,7 +116,7 @@ export async function startServer(history, { latency = 0, ...options } = {}) {
       const entry = history.find((item) => item.id === JSON.parse(body).videoId);
       const address = (kind) => ({ baseUrl: `https://s.youtube.com/api/stats/${kind}?docid=${entry.id}&len=${entry.duration}&vm=signed-${entry.id}` });
       return response.end(JSON.stringify(entry.membersOnly ? { playabilityStatus: { status: "UNPLAYABLE" } }
-        : { playbackTracking: { videostatsPlaybackUrl: address("playback"), videostatsWatchtimeUrl: address("watchtime") } }));
+        : { microformat: { playerMicroformatRenderer: { category: entry.song ? "Music" : "Education" } }, playbackTracking: { videostatsPlaybackUrl: address("playback"), videostatsWatchtimeUrl: address("watchtime") } }));
     }
     response.end(JSON.stringify(state.youtube.browse(JSON.parse(body), request.headers["x-goog-fieldmask"] || null)));
   });

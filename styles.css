@@ -137,6 +137,7 @@ dialog h2 { margin-bottom: 8px; font-size: 20px; }
 #settingsDialog h2 { margin-bottom: 16px; }
 dialog h3, legend { padding: 0; margin: 20px 0 8px; font-size: 14px; font-weight: 600; }
 menu { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+#bars { min-height: 1.5em; margin-bottom: 12px; color: var(--soft); }
 .row { display: flex; flex-wrap: wrap; gap: 8px; }
 .themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .themes label { cursor: pointer; }

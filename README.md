@@ -1,6 +1,6 @@
 # YouTube Unfinished Dashboard
 
-A Chrome and Edge extension that finds every video you started on YouTube and never finished. Press one button and it reads your entire watch history, back to the first entry, then shows what is left to watch and opens each video where you stopped. Videos you no longer care about can be marked as watched on YouTube itself.
+A Chrome and Edge extension that finds every video you started on YouTube and never finished. Press one button and it reads your entire watch history, back to the first entry, then shows what is left to watch and opens each video where you stopped. Videos you no longer care about can be marked as watched on YouTube itself. It also keeps the progress bar of every video you have watched, and shows it on YouTube after YouTube has dropped it.
 
 ![Recording of the extension: one press of Scan History fills the list, then a video is marked as watched and the list is searched](docs/images/demo.webp)
 
@@ -13,6 +13,8 @@ A Chrome and Edge extension that finds every video you started on YouTube and ne
 - **No History tab.** The extension requests the data directly, so nothing has to stay open, scroll or load thumbnails. You can switch tabs, minimise the window or close the dashboard while a scan runs.
 - **Exact positions.** Links carry the second at which you stopped, and each card shows the time left.
 - **Always current.** When you come back to the dashboard after watching something, it reads the newest part of your history, usually a single request. Finished videos disappear and positions are updated without another scan.
+- **Progress bars that stay.** YouTube forgets how far you watched a video after about a year. The extension notes the bar of every video in your history and keeps drawing it on YouTube's own pages: home, search, channels and History.
+- **A History page without a dead end.** YouTube's History page sometimes stops loading although older videos exist. With the extension installed it goes on.
 - **Nothing is lost along the way.** Results are saved during the scan. A failed, stopped or incomplete scan never deletes videos already on your list.
 
 ## Install
@@ -23,7 +25,7 @@ Requires Chrome, Edge or another Chromium browser, version 123 or later.
 2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
 3. Choose **Load unpacked** and select the folder that contains `manifest.json`.
 
-**To update,** replace the files in the same folder and press the reload arrow on the extension's card. The browser ties your list to the folder's location, so if you want to move the folder, use **Save a backup** first and **Load a backup** afterwards. Lists and backups from version 2 are carried over.
+**To update,** replace the files in the same folder and press the reload arrow on the extension's card, then reload the YouTube tabs that are open. The browser ties your list to the folder's location, so if you want to move the folder, use **Save a backup** first and **Load a backup** afterwards. Lists and backups from version 2 are carried over.
 
 ## Use
 
@@ -49,6 +51,22 @@ Each card has two buttons:
 
 ![A removed video with the option to undo](docs/images/undo.webp)
 
+### Progress bars on YouTube
+
+After the first scan, thumbnails on YouTube show a bar for every video in your history:
+
+| Bar | Meaning |
+| --- | --- |
+| YouTube's own | YouTube still knows the position. The extension leaves it alone and notes its value. |
+| Red up to a point, then grey | YouTube has forgotten the position. The extension shows the last one it noted. |
+| Red dashes over the full width | You have watched the video, but YouTube had already forgotten how far before the extension was installed. |
+
+![Thumbnails of NASA's channel on YouTube with bars at 50%, 100%, 10% and 72%, and dashed ones](docs/images/bars.webp)
+
+<sub>The real extension on NASA's channel page, with sample values.</sub>
+
+New bars are noted during scans, whenever the dashboard is open, and about once an hour while you use YouTube. To see the bars in another browser or on another computer, install the extension there and load a backup from **Settings**. The YouTube apps for phones and televisions cannot be extended, so they show only what YouTube itself still knows.
+
 **Settings** holds the theme (black and red, dark, or light), the language (English, Vietnamese, Spanish or Japanese), backups, and a button that deletes everything the extension has stored.
 
 ![The Settings window with three themes](docs/images/settings.webp)
@@ -64,7 +82,7 @@ The token turns out to hold nothing but a timestamp: "continue from this moment"
 1. The first page gives the starting token. The rest of the history is cut at three months, six months, one year, two years and so on, back to 2005, because its length is not known in advance.
 2. Twelve requests run at a time. When one stretch is finished, the free slot takes over half of whichever stretch has the most left to read.
 3. Neighbouring stretches overlap by one second, so no entry can fall between them, and duplicates are merged by video ID.
-4. YouTube sometimes ends a page without a token although older entries follow, for example after a day with many videos. The scan then finds the place to continue from by itself.
+4. YouTube counts every viewing towards the length of a page but shows each video once per day. When the same videos were opened many times, a page comes out short, and YouTube ends it without a token although older entries follow. The scan then finds the place to continue from by itself. The same method keeps YouTube's own History page loading.
 5. At the end, the scan checks that no stretch stopped before the oldest entry found. If one did, the scan is reported as incomplete.
 
 Each request asks only for the fields the dashboard needs, which reduces a page from about 3.2 MB to about 75 KB. Requests that fail are repeated with increasing pauses. If the browser shuts down the extension's background process during a scan, an alarm starts the scan again within about half a minute. If YouTube ever changes its token format, the extension follows YouTube's own tokens one by one, which is slower but still complete.
@@ -83,24 +101,24 @@ Memory was measured in Chrome with a simulated history of 40,000 videos. The ext
 - YouTube keeps playback positions for about a year. An older unfinished video can be listed only if YouTube still reports its position, or if an earlier scan saved it.
 - A members-only video can be marked as watched only if your account can open it. For other videos YouTube issues no address to report to, and the extension says so.
 - If your watch history is paused, YouTube records nothing, so videos cannot be marked as watched.
-- Marking a video as watched moves it to the top of your YouTube history, as watching it would.
+- Marking a video as watched adds one viewing and moves the video to the top of your YouTube history, as watching it would. If YouTube does not record it, the extension tries once more and then gives up.
 - Shorts are left out because YouTube stores no position for them.
 - YouTube has no public interface for watch history. The extension uses the one YouTube's own website uses, which may change without notice. If that happens, scans report an error and your list stays as it is.
 - If watch history is turned off in your Google account, there is nothing to read for that period.
 
 ## Privacy and permissions
 
-Your list is stored in your browser and nowhere else. The extension has no server, no analytics and no third-party code. It contacts `www.youtube.com` for your history and `i.ytimg.com`, YouTube's image host, for thumbnails. It changes something on YouTube only when you press ✓.
+Your list is stored in your browser and nowhere else. The extension has no server, no analytics and no third-party code. It contacts `www.youtube.com` for your history and `i.ytimg.com`, YouTube's image host, for thumbnails. It changes something in your account only when you press ✓. On YouTube's pages it reads which videos the thumbnails belong to, draws the bars, and helps the History page to load.
 
 | Permission | Why it is needed |
 | --- | --- |
-| Access to `www.youtube.com` | To request your watch history and, when you press ✓, to report a video as watched |
+| Access to `www.youtube.com` | To request your watch history, to draw the progress bars and keep the History page loading, and, when you press ✓, to report a video as watched |
 | `cookies` | YouTube expects each history request to be signed with a value from your sign-in cookie. The extension reads that cookie, computes the signature and sends it only to `www.youtube.com`. The cookie is never stored. |
 | `declarativeNetRequestWithHostAccess` | YouTube refuses requests that come from an extension's address. This sets the `Origin` header on the extension's own requests and affects no others. |
 | `alarms` | To resume work that the browser interrupted |
-| `storage` | To keep your list and settings |
+| `storage` | To keep your list, the progress bars and your settings |
 
-A backup file contains your list, so treat it as you would your watch history.
+A backup file contains your list and the IDs of all videos you have watched, so treat it as you would your watch history.
 
 ## Development
 
@@ -108,9 +126,12 @@ There is no build step. The source folder is the extension.
 
 | File | Purpose |
 | --- | --- |
-| `history.js` | Tokens, page parsing and the parallel reader |
+| `cursor.js` | Reading and writing YouTube's tokens |
+| `history.js` | Page parsing and the parallel reader |
 | `library.js` | Rules for adding, updating, removing and importing videos |
 | `background.js` | Sign-in, requests, retries, updates and saving |
+| `history-page.js` | Runs in YouTube's page and keeps the History loading |
+| `bars.js`, `bars.css` | Draw the progress bars on YouTube |
 | `dashboard.html`, `dashboard.js`, `styles.css`, `theme.js`, `i18n.js` | The page |
 
 ```sh
@@ -119,7 +140,7 @@ npm install --no-save puppeteer        # once, for the browser tests
 node tests/browser.mjs [browser path]  # the real extension against a simulated YouTube
 ```
 
-The browser tests need `openssl` on the path. They cover a full scan, scanning with the dashboard hidden, minimised or closed, marking videos as watched, updates after watching, server errors, dropped connections, stopping, signing out, the browser ending the background process, and data from version 2. `scripts/screenshots.mjs` regenerates the images on this page, and `scripts/build-zip.ps1` builds the release file.
+The browser tests need `openssl` on the path. They cover a full scan, YouTube's own pages with bars and a History that ends early, scanning with the dashboard hidden, minimised or closed, marking videos as watched, updates after watching, server errors, dropped connections, stopping, signing out, the browser ending the background process, and data from version 2. `scripts/screenshots.mjs` regenerates the images on this page, and `scripts/build-zip.ps1` builds the release file.
 
 ## License and credits
 

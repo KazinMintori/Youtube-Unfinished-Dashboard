@@ -31,6 +31,25 @@ export function applyPage(library, { videos, shorts, from, to }, scan) {
   for (const id of shorts) if (library.has(id)) library.get(id).seen = scan;
 }
 
+// The bars of all watched videos, kept for good: id -> percent, or null when YouTube
+// had forgotten the position before it could be noted. Returns whether anything changed.
+export function noteBars(bars, videos) {
+  let changed = false;
+  for (const { id, progress } of videos) {
+    if (progress === null ? bars.has(id) : bars.get(id) === progress) continue;
+    bars.set(id, progress);
+    changed = true;
+  }
+  return changed;
+}
+
+// Adds bars from storage, a backup or a list of videos. What is known already wins.
+export function addBars(bars, saved, videos) {
+  for (const [id, progress] of [...Object.entries(saved || {}), ...videos.map((video) => [video.id, video.progress])]) {
+    if (/^[\w-]{11}$/.test(id) && (progress === null || number(progress, 0, 100) !== null)) bars.set(id, bars.get(id) ?? progress);
+  }
+}
+
 export function remove(library, id) {
   const entry = library.get(id);
   if (entry) entry.removedAt = entry.resumeAt ?? 0;
