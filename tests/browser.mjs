@@ -96,7 +96,7 @@ const checks = {
       await scan(page);
       await tab.bringToFront();
       await tab.reload();
-      await tab.evaluate("more()");
+      for (let load = 0; load < 9 && !await tab.$('a[href$="newvideo___"]'); load += 1) await tab.evaluate("more()");
       await tab.waitForFunction(() => document.querySelector('a[href$="newvideo___"] [data-unfinished-bar="forgotten"]'));
 
       // An element that YouTube uses again for another video follows it.

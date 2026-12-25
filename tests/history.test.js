@@ -113,6 +113,24 @@ test("pages cut short by repeated viewings do not end the scan", async () => {
   }
 });
 
+test("a video played over and over never keeps the scan going forever", async () => {
+  for (let run = 0; run < 200; run += 1) {
+    // Tokens hold whole seconds, so the moment of the scan decides what stands at the start of each page.
+    const start = NOW + run * 0.137;
+    const today = Array.from({ length: 150 }, (_, index) => ({ at: start - 60 - index * 0.3, id: index % 2 ? "repeated___" : videoId(index), progress: 100 }));
+    const older = Array.from({ length: run % 2 ? 1000 : 0 }, (_, index) => ({ at: start - 90000 - index * 12600, id: videoId(1000 + index), progress: 50 }));
+    const server = fakeYouTube([...today, ...older]);
+    const seen = new Set();
+    await readHistory({ now: start + (run * 1.77) % 40,
+      request: async (body, mask) => {
+        assert.ok(server.requests < 200, `run ${run}: endless`);
+        return server.browse(body, mask);
+      },
+      onPage: (page) => page.videos.forEach((video) => seen.add(video.id)) });
+    assert.equal(seen.size, 76 + older.length, `run ${run}`);
+  }
+});
+
 test("stretches in which YouTube sends no tokens are still read", async () => {
   const history = Array.from({ length: 5000 }, (_, index) => ({ at: NOW - index * 9000 - 5, id: videoId(index), progress: 50 }));
   const server = fakeYouTube(history);

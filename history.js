@@ -121,13 +121,12 @@ export function parsePage(json) {
 
 const entryIds = (page) => [...page.videos.map((video) => video.id), ...page.shorts];
 
-// Whether `next` starts inside the list `ids` and holds the rest of it.
-function continues(ids, next) {
-  const start = ids.indexOf(next.find((id) => ids.includes(id)));
-  const rest = start < 0 ? [] : ids.slice(start);
-  const found = new Set(next);
+// Whether the list `next` still holds the end of `page`, so that nothing lies between them.
+// The order says nothing here: a video that is played again and again stands anywhere.
+function continues(page, next) {
+  const ids = page.videos.length >= 10 ? page.videos.map((video) => video.id) : page.shorts;
   // Entries can move while the history is being read, so a few may be missing.
-  return rest.length >= 10 && rest.filter((id) => found.has(id)).length >= rest.length * 0.8;
+  return ids.slice(-10).filter((id) => next.includes(id)).length >= 8;
 }
 
 // request(body, fieldMask) resolves to parsed JSON, or rejects with
@@ -168,7 +167,8 @@ export async function readHistory({ request, onPage, since = YOUTUBE_FOUNDED, la
       const next = await readPage({ continuation: writeCursor({ seconds: cursor + 1 }) });
       const found = entryIds(next);
       pages += 1;
-      if (segment.at - cursor > 1 && !continues(ids, found)) {
+      const last = segment.at - cursor <= 1; // Between here and the gap there is nothing left to try.
+      if (!last && !continues(page, found)) {
         gap = cursor;
         continue;
       }
@@ -184,7 +184,7 @@ export async function readHistory({ request, onPage, since = YOUTUBE_FOUNDED, la
         segment.at = segment.until - 1;
         return true;
       }
-      if (older) [ids, gap] = [found, null];
+      if (older || last) [page, ids, gap] = [next, found, null];
       else if (found.length <= ids.length / 2) return false; // Room to spare, and still nothing older.
       step = older > found.length / 2 ? moved : moved * 3;
     }
