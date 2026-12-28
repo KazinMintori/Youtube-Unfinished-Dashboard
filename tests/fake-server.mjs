@@ -2,7 +2,7 @@
 // that YouTube itself would reject. Needs openssl on the PATH.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { createSecureServer } from "node:http2";
 import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
@@ -13,7 +13,13 @@ export const COOKIE = "test-only-value";
 
 // What a tab gets that opens the History: drawn from the data in the document, then
 // from one zipped request for each token, in the elements YouTube uses.
-const historyTab = (json) => `<!doctype html><title>History</title><style>yt-thumbnail-view-model{display:block;position:relative;width:160px;height:90px;background:#999}</style>
+const historyTab = (json, clearQuery) => `<!doctype html><title>History</title><style>yt-thumbnail-view-model{display:block;position:relative;width:160px;height:90px;background:#999}</style>
+  ${clearQuery ? `<script>history.replaceState({}, "", "/feed/history")</script>
+    <form action="/feed/history"><input name="query"><button>Search</button></form>
+    <script>document.querySelector("form").onsubmit = e => {
+      e.preventDefault();
+      document.title = "Results for " + e.target.querySelector("input").value;
+    }</script>` : ""}
 <body><script>var ytInitialData = ${JSON.stringify(json)};</script><script>
   let token;
   const draw = (list) => {
@@ -41,17 +47,38 @@ const historyTab = (json) => `<!doctype html><title>History</title><style>yt-thu
   }
 </script>`;
 
-export async function startServer(history, { latency = 0, ...options } = {}) {
+export async function startServer(history, { latency = 0, recordDelay = 1200, ...options } = {}) {
   const folder = mkdtempSync(join(tmpdir(), "unfinished-cert-"));
   const [key, cert] = [join(folder, "key.pem"), join(folder, "cert.pem")];
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=www.youtube.com",
-    "-keyout", key, "-out", cert], { stdio: "ignore", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
+  let tls;
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=www.youtube.com",
+      "-keyout", key, "-out", cert], { stdio: "ignore", env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
+    tls = { key: readFileSync(key), cert: readFileSync(cert) };
+  } finally {
+    for (const file of [key, cert]) {
+      try { unlinkSync(file); } catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+    rmdirSync(folder);
+  }
 
-  const state = { youtube: fakeYouTube(history, options), signedIn: true, problems: [], reports: [], views: {}, records: true, posts: 0, open: 0, peak: 0, fail: null, latency };
+  // A successful report and the new bar becoming readable are separate events.
+  const snapshot = () => fakeYouTube(history.map((entry) => ({ ...entry })), options);
+  const state = { youtube: snapshot(), signedIn: true, problems: [], reports: [], views: {}, records: true, posts: 0, open: 0, peak: 0, fail: null, latency, lookups: [] };
   const sessions = new Set();
-  const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (request, response) => {
+  const server = createSecureServer(tls, async (request, response) => {
+    if (request.method === "GET" && request.url.startsWith("/oembed?")) {
+      if (request.headers.cookie || request.headers.authorization) state.problems.push("signed-in title lookup");
+      const id = new URL(new URL(request.url, "https://www.youtube.com").searchParams.get("url")).searchParams.get("v");
+      state.lookups.push(id);
+      const entry = history.find((item) => item.id === id);
+      if (!entry) return response.writeHead(404).end();
+      return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        title: entry.title, author_name: entry.channel, thumbnail_url: `https://i.ytimg.com/vi/${entry.thumbnailId || id}/hqdefault.jpg`
+      }));
+    }
     if (request.method === "GET" && request.headers["sec-fetch-dest"] === "document") {
-      response.writeHead(200, { "content-type": "text/html" }).end(historyTab(state.youtube.browse({ browseId: "FEhistory" })));
+      response.writeHead(200, { "content-type": "text/html" }).end(historyTab(state.youtube.browse({ browseId: "FEhistory" }), state.clearQuery));
       return;
     }
     if (request.method === "GET" && request.url === "/feed/history") {
@@ -68,21 +95,28 @@ export async function startServer(history, { latency = 0, ...options } = {}) {
     if (request.url.startsWith("/api/stats/")) {
       const report = new URL(request.url, "https://www.youtube.com").searchParams;
       const entry = history.find((item) => item.id === report.get("docid"));
-      const view = state.views[report.get("cpn")] ||= { startedAt: Date.now(), watched: 0 };
+      const view = state.views[report.get("cpn")] ||= { id: entry.id, startedAt: Date.now(), watched: 0, starts: 0 };
+      if (request.url.startsWith("/api/stats/playback")) view.starts += 1;
       const valid = request.method === "POST" && report.get("vm") === `signed-${entry.id}` && report.get("cpn").length === 16 && report.has("rt") &&
         request.headers.origin === "https://www.youtube.com" && request.headers["x-goog-authuser"] === "0" &&
         (request.headers.cookie || "").includes(`SAPISID=${COOKIE}`);
       if (!valid) state.problems.push(`viewing report ${request.method} ${request.url}`);
       if (request.url.startsWith("/api/stats/watchtime") && report.get("state")) {
+        // As measured: long stretches and positions after 24 hours are ignored, and
+        // the percentage follows from the length that the report itself carries.
         const stretch = report.get("et") - report.get("st");
-        if (stretch <= 7200) view.watched += stretch;
+        if (stretch <= 7200 && report.get("et") <= 86400) view.watched += stretch;
         const counted = entry.song ? Math.min(view.watched, (Date.now() - view.startedAt) / 1000) : view.watched;
-        if (state.records && valid && counted >= entry.duration * 0.8) {
+        const length = entry.song ? entry.duration : Number(report.get("len"));
+        if (state.records && valid && counted >= length * 0.8) {
           Object.assign(entry, { progress: 100, resumeAt: 0, at: Date.now() / 1000 });
-          setTimeout(() => { state.youtube = fakeYouTube(history, options); }, 1200); // YouTube takes a moment too.
+          setTimeout(() => { state.youtube = snapshot(); }, recordDelay);
         }
       }
       state.reports.push(entry.id);
+      if (state.dropEnd && report.get("state") === "paused" && Number(report.get("st")) < entry.duration) {
+        return request.stream.close(2);
+      }
       return response.writeHead(204).end();
     }
     if (request.method !== "POST" || !/^\/youtubei\/v1\/(browse|player)\?/.test(request.url)) {
@@ -108,15 +142,18 @@ export async function startServer(history, { latency = 0, ...options } = {}) {
     if (request.headers.origin !== "https://www.youtube.com") state.problems.push(`Origin ${request.headers.origin}`);
     if (hash !== expected) state.problems.push("wrong signature");
     if (!(request.headers.cookie || "").includes(`SAPISID=${COOKIE}`)) state.problems.push("request without the cookie");
-    const status = state.fail?.(state.posts);
+    const status = state.fail?.(state.posts, request.url);
     if (status === "drop") return request.stream.close(2);
     if (status) return response.writeHead(status, { "content-type": "application/json" }).end("{}");
     response.writeHead(200, { "content-type": "application/json" });
     if (request.url.startsWith("/youtubei/v1/player")) {
       const entry = history.find((item) => item.id === JSON.parse(body).videoId);
-      const address = (kind) => ({ baseUrl: `https://s.youtube.com/api/stats/${kind}?docid=${entry.id}&len=${entry.duration}&vm=signed-${entry.id}` });
-      return response.end(JSON.stringify(entry.membersOnly ? { playabilityStatus: { status: "UNPLAYABLE" } }
-        : { microformat: { playerMicroformatRenderer: { category: entry.song ? "Music" : "Education" } }, playbackTracking: { videostatsPlaybackUrl: address("playback"), videostatsWatchtimeUrl: address("watchtime") } }));
+      if (!entry) return response.end(JSON.stringify({ playabilityStatus: { status: "ERROR" } }));
+      const address = (kind) => ({ baseUrl: `https://s.youtube.com/api/stats/${kind}?docid=${entry.trackingId ?? entry.id}&len=${entry.trackingLength ?? entry.duration}&vm=signed-${entry.id}` });
+      return response.end(JSON.stringify(entry.membersOnly && !entry.playable ? { playabilityStatus: { status: "UNPLAYABLE" } }
+        : { videoDetails: { videoId: entry.id, lengthSeconds: String(entry.duration - 1) },
+          microformat: { playerMicroformatRenderer: { category: entry.category ?? (entry.song ? "Music" : "Education") } },
+          playbackTracking: { videostatsPlaybackUrl: address("playback"), videostatsWatchtimeUrl: address("watchtime") } }));
     }
     response.end(JSON.stringify(state.youtube.browse(JSON.parse(body), request.headers["x-goog-fieldmask"] || null)));
   });

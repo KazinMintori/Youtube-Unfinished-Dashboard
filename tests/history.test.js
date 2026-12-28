@@ -196,6 +196,17 @@ test("only pages holding an unknown entry are read in full", async () => {
 test("a signed-out reply is not mistaken for an empty history", async () => {
   await assert.rejects(readHistory({ now: NOW, onPage() {},
     request: async () => ({ responseContext: { mainAppWebResponseContext: { loggedOut: true } } }) }), /signedOut/);
+  const unknown = fakeYouTube([{ at: NOW, id: videoId(1) }], { render: () => ({}) });
+  await assert.rejects(readHistory({ now: NOW, onPage() {},
+    request: async (body, mask) => mask ? unknown.browse(body) : { responseContext: { mainAppWebResponseContext: { loggedOut: true } } } }), /signedOut/);
+});
+
+test("only a bar of exactly 100 confirms a finished video", () => {
+  const status = (bar) => parsePage({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [
+    { videoRenderer: { videoId: videoId(1), thumbnailOverlays: [
+      { thumbnailOverlayResumePlaybackRenderer: { percentDurationWatched: bar } }] } }
+  ] } }] }).videos[0].progress;
+  assert.deepEqual([99, 99.9, 100, 101, -1, null].map(status), [99, 99, 100, null, null, null]);
 });
 
 test("the exact resume position replaces YouTube's rounded progress bar", () => {
@@ -236,6 +247,17 @@ test("the older card layout, shelves and Shorts are understood", () => {
 
 test("the field mask has balanced parentheses", () => {
   assert.equal(FIELD_MASK.split("(").length, FIELD_MASK.split(")").length);
+});
+
+test("titles survive legacy simpleText, multiple runs and missing lockup text", () => {
+  const page = parsePage({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [
+    { videoRenderer: { videoId: videoId(1), title: { simpleText: "Cũ nhưng còn tên" } } },
+    { videoRenderer: { videoId: videoId(2), title: { runs: [{ text: "Fish " }, { text: "& chips" }] } } },
+    { lockupViewModel: { contentId: videoId(3), metadata: { lockupMetadataViewModel: { title: { runs: [{ text: "Lần thứ ba" }] } } } } },
+    { shortsLockupViewModel: { entityId: "short-" + videoId(4), overlayMetadata: { primaryText: { content: "Tên Short" } } } }
+  ] } }] });
+  assert.deepEqual(page.videos.map((v) => v.title), ["Cũ nhưng còn tên", "Fish & chips", "Lần thứ ba"]);
+  assert.equal(page.shortTitles[videoId(4)], "Tên Short");
 });
 
 test("an update reads only what is newer than the given time", async () => {

@@ -2,9 +2,9 @@
   "manifest_version": 3,
   "name": "YouTube Unfinished Dashboard",
   "description": "Reads your whole YouTube History in one click and lists every video you have not finished.",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "minimum_chrome_version": "123",
-  "permissions": ["storage", "alarms", "cookies", "declarativeNetRequestWithHostAccess"],
+  "permissions": ["storage", "unlimitedStorage", "alarms", "cookies", "declarativeNetRequestWithHostAccess"],
   "host_permissions": ["https://www.youtube.com/*"],
   "icons": {
     "16": "icons/16.png",
@@ -33,7 +33,8 @@
     {
       "matches": ["https://www.youtube.com/*"],
       "js": ["bars.js"],
-      "css": ["bars.css"]
+      "css": ["bars.css"],
+      "run_at": "document_start"
     }
   ]
 }

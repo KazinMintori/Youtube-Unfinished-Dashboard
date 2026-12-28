@@ -34,6 +34,10 @@ export function fakeYouTube(history, { pageSize = 100, render = lockup, sign = (
   server.browse = (body, mask) => {
     server.requests += 1;
     server.masks.push(mask);
+    if (body.query) {
+      const matches = entries.filter((item) => item.title?.toLowerCase().includes(body.query.toLowerCase()));
+      return fakeYouTube(matches, { pageSize, render, sign }).browse({ browseId: body.browseId }, mask);
+    }
     let index = 0;
     if (body.continuation) {
       const cursor = server.tokens?.get(body.continuation) ?? readCursor(body.continuation);

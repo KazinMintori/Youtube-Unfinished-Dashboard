@@ -33,6 +33,25 @@ test("a position YouTube has forgotten is kept", () => {
   assert.equal(library.size, 1);
 });
 
+test("the final page stays in viewing order even if all its entries share one timestamp", () => {
+  const library = new Map();
+  const near = [video("z", 33), video("w", 66), video("a", 1)];
+  applyPage(library, { videos: near, shorts: [], from: 1000, to: 1000 }, 1);
+  const byId = fromArray([...library.values()].reverse());
+  assert.deepEqual(toArray(byId).map((row) => row.title), ["z", "w", "a"]);
+});
+
+test("a renamed video with forgotten progress keeps the saved position and gains the correct title", () => {
+  const library = new Map();
+  applyPage(library, page([video("a", 54, { title: "Old title" })]), 1);
+  applyPage(library, page([video("a", null, { title: "New title", channel: "New channel" })]), 2);
+  assert.equal(library.get(key("a")).title, "New title");
+  assert.equal(library.get(key("a")).channel, "New channel");
+  assert.equal(library.get(key("a")).resumeAt, 54);
+  applyPage(library, page([video("a", 60, { title: "" })]), 3);
+  assert.equal(library.get(key("a")).title, "New title");
+});
+
 test("a video that becomes members-only keeps its position and gains the label", () => {
   const library = new Map();
   applyPage(library, page([video("a", 40)]), 1);

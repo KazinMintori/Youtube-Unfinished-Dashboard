@@ -17,15 +17,15 @@ const DAY = 86400;
 const CARDS = "lockupViewModel(contentId,contentType," +
     "contentImage.thumbnailViewModel.overlays.thumbnailBottomOverlayViewModel(" +
       "badges.thumbnailBadgeViewModel.text,progressBar.thumbnailOverlayProgressBarViewModel.startPercent)," +
-    "metadata.lockupMetadataViewModel(title.content,metadata.contentMetadataViewModel.metadataRows(" +
+    "metadata.lockupMetadataViewModel(title,metadata.contentMetadataViewModel.metadataRows(" +
       "metadataParts.text.content,badges.badgeViewModel(badgeStyle,badgeText)))," +
     "rendererContext.commandContext.onTap.innertubeCommand.watchEndpoint.startTimeSeconds)," +
-  "videoRenderer(videoId,title.runs.text,lengthText.simpleText,shortBylineText.runs.text," +
+  "videoRenderer(videoId,title,lengthText.simpleText,shortBylineText," +
     "thumbnailOverlays.thumbnailOverlayResumePlaybackRenderer.percentDurationWatched," +
     "navigationEndpoint.watchEndpoint.startTimeSeconds,badges.metadataBadgeRenderer(style,label))";
 const SECTIONS = "(continuationItemRenderer.continuationEndpoint.continuationCommand.token," +
   `itemSectionRenderer.contents(${CARDS},shelfRenderer.content.verticalListRenderer.items(${CARDS}),` +
-  "reelShelfRenderer.items.shortsLockupViewModel.entityId))";
+  "reelShelfRenderer.items.shortsLockupViewModel(entityId,overlayMetadata.primaryText)))";
 
 // Asking only for the fields used below makes a page about 40 times smaller.
 export const FIELD_MASK = "responseContext.mainAppWebResponseContext.loggedOut," +
@@ -41,16 +41,21 @@ function clockSeconds(text) {
 function makeVideo({ id, title, channel, length, bar, resumeAt, badges }) {
   const duration = clockSeconds(length);
   const video = { id, title: title || "", channel: channel || "", duration, progress: null };
-  if (bar >= 100) video.progress = 100;
-  else if (Number.isFinite(bar)) {
+  if (bar === 100) video.progress = 100;
+  else if (Number.isFinite(bar) && bar >= 0 && bar < 100) {
     // YouTube never draws the bar shorter than 10%, so the resume position is
     // the better source. A 10% bar without one means the video barely started.
-    video.resumeAt = resumeAt > 0 ? resumeAt : 0;
-    const exact = video.resumeAt && duration ? (resumeAt / duration) * 100 : bar > 10 ? bar : 0;
+    const seconds = typeof resumeAt === "string" && /^\d+$/.test(resumeAt) ? Number(resumeAt) : resumeAt;
+    video.resumeAt = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+    const exact = video.resumeAt && duration ? (video.resumeAt / duration) * 100 : bar > 10 ? bar : 0;
     video.progress = Math.min(99, Math.round(exact * 10) / 10);
   }
   if (badges.some((badge) => MEMBERS_ONLY.test(badge?.trim() || ""))) video.membersOnly = true;
   return video;
+}
+
+function text(value) {
+  return value?.content || value?.simpleText || value?.runs?.map((run) => run.text).join("") || "";
 }
 
 function fromLockup(card) {
@@ -60,8 +65,8 @@ function fromLockup(card) {
   const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
   return makeVideo({
     id: card.contentId,
-    title: meta?.title?.content,
-    channel: rows[0]?.metadataParts?.[0]?.text?.content,
+    title: text(meta?.title),
+    channel: text(rows[0]?.metadataParts?.[0]?.text),
     length: overlay?.badges?.map((badge) => badge.thumbnailBadgeViewModel?.text).find(clockSeconds),
     bar: overlay?.progressBar?.thumbnailOverlayProgressBarViewModel?.startPercent,
     resumeAt: card.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint?.startTimeSeconds,
@@ -71,7 +76,6 @@ function fromLockup(card) {
 }
 
 function fromVideoRenderer(card) {
-  const text = (value) => value?.runs?.map((run) => run.text).join("");
   return makeVideo({
     id: card.videoId,
     title: text(card.title),
@@ -90,22 +94,31 @@ export function parsePage(json) {
     json.contents?.twoColumnBrowseResultsRenderer?.tabs
       ?.flatMap((tab) => tab.tabRenderer?.content?.sectionListRenderer?.contents || []) || [];
   const videos = [];
-  const shorts = []; // IDs only. Shorts have no resume position.
+  const shorts = []; // Shorts have no resume position.
+  const shortTitles = {};
   const collect = (node) => {
     if (!node || typeof node !== "object") return;
     if (node.lockupViewModel) {
       const { contentId: id, contentType: type } = node.lockupViewModel;
       if (!/^[\w-]{11}$/.test(id || "")) return; // Playlists and mixes.
-      if (/SHORT/.test(type)) shorts.push(id);
-      else videos.push(fromLockup(node.lockupViewModel));
-    } else if (node.videoRenderer) videos.push(fromVideoRenderer(node.videoRenderer));
-    else if (node.shortsLockupViewModel) shorts.push(node.shortsLockupViewModel.entityId?.slice(-11));
-    else Object.values(node).forEach(collect);
+      if (/SHORT/.test(type)) {
+        shorts.push(id);
+        shortTitles[id] = fromLockup(node.lockupViewModel).title;
+      } else videos.push(fromLockup(node.lockupViewModel));
+    } else if (node.videoRenderer) {
+      if (/^[\w-]{11}$/.test(node.videoRenderer.videoId || "")) videos.push(fromVideoRenderer(node.videoRenderer));
+    } else if (node.shortsLockupViewModel) {
+      const id = node.shortsLockupViewModel.entityId?.slice(-11);
+      if (!/^[\w-]{11}$/.test(id || "")) return;
+      shorts.push(id);
+      shortTitles[id] = text(node.shortsLockupViewModel.overlayMetadata?.primaryText);
+    } else Object.values(node).forEach(collect);
   };
   sections.forEach(collect);
   return {
     videos,
     shorts,
+    shortTitles,
     // The field mask blanks entry types it does not know.
     unknown: sections.flatMap((section) => section.itemSectionRenderer?.contents || [])
       .filter((entry) => Object.keys(entry).length === 0).length,
@@ -146,9 +159,9 @@ export async function readHistory({ request, onPage, since = YOUTUBE_FOUNDED, la
       mask = null;
       page = parsePage(await request(body, null));
     }
-    if (page.signedOut) throw new Error("signedOut");
     // An entry type the mask does not describe: read this page again in full.
-    if (page.unknown && mask) return parsePage(await request(body, null));
+    if (page.unknown && mask && !page.signedOut) page = parsePage(await request(body, null));
+    if (page.signedOut) throw new Error("signedOut");
     return page;
   }
 
@@ -194,7 +207,7 @@ export async function readHistory({ request, onPage, since = YOUTUBE_FOUNDED, la
   const first = await readPage({ browseId: "FEhistory" });
   let start = first.token ? readCursor(first.token) : null;
   onPage({ ...first, from: now, to: start?.seconds ?? now });
-  if (start?.seconds <= since) return { complete: true, pages };
+  if (since === Infinity || start?.seconds <= since) return { complete: true, pages };
   if (!first.token) {
     const segment = { at: Math.floor(now), until: since };
     // An update asks for the newest entries. The first page is enough unless the last one was days ago.

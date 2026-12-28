@@ -3,16 +3,44 @@
 // `seen` is the start time of the last scan that found the video in History.
 // `removedAt` is the resume position at the moment the user removed it.
 
-export function applyPage(library, { videos, shorts, from, to }, scan) {
+export function historyQuery(title) {
+  // Use a contiguous phrase. Joining words across punctuation can turn
+  // "Top 100,000 Moon Photos" into a query that never matches the title.
+  const phrases = title?.match(/[\p{L}\p{M}\p{N}]+(?:\s+[\p{L}\p{M}\p{N}]+){0,4}/gu) ?? [];
+  let best = "", score = -1;
+  for (const phrase of phrases) {
+    const letters = phrase.replace(/[^\p{L}]/gu, "").length;
+    if (letters > score) [best, score] = [phrase, letters];
+  }
+  return best.replace(/^\p{N}+\s+(?=\p{L})/u, "").slice(0, 100).toWellFormed();
+}
+
+export function videoTitle(value, id) {
+  const title = typeof value === "string" ? value.trim() : "";
+  if (title === id || /^(?:https?:\/\/)?(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)\//i.test(title)) return "";
+  if (/^\[?(?:deleted video|private video|video đã bị xoá|video đã bị xóa|video riêng tư)\]?$/iu.test(title)) return "";
+  return title.slice(0, 1000);
+}
+
+// A page without a continuation has identical bounds. Preserve the order even
+// when the index is later read back sorted by video ID.
+export function pageTime({ from, to, videos }, index) {
+  return from - Math.max(1, from - to) * index / videos.length;
+}
+
+export function applyPage(library, page, scan) {
+  const { videos, shorts } = page;
   videos.forEach((video, index) => {
     const previous = library.get(video.id);
-    const watchedAt = Math.max(Math.round(from - ((from - to) * index) / videos.length), previous?.watchedAt || 0);
+    const title = videoTitle(video.title, video.id) || previous?.title || "";
+    const channel = video.channel || previous?.channel || "";
+    const watchedAt = Math.max(video.watchedAt ?? pageTime(page, index), previous?.watchedAt || 0);
 
     // YouTube forgets progress after about a year. The saved position is then the
     // only copy left.
     if (video.progress === null) {
       if (previous) {
-        library.set(video.id, { ...previous, watchedAt, seen: scan, ...(video.membersOnly ? { membersOnly: true } : {}) });
+        library.set(video.id, { ...previous, title, channel, watchedAt, seen: scan, ...(video.membersOnly ? { membersOnly: true } : {}) });
       }
       return;
     }
@@ -20,7 +48,7 @@ export function applyPage(library, { videos, shorts, from, to }, scan) {
       library.delete(video.id);
       return;
     }
-    const entry = { ...video, watchedAt, seen: scan };
+    const entry = { ...video, title, channel, watchedAt, seen: scan };
     // A removed video comes back only when it has been watched since. Entries
     // from version 2 were never seen by a scan and have no position to compare.
     if (previous?.removedAt !== undefined && (!previous.seen || previous.removedAt === video.resumeAt)) {
@@ -67,13 +95,13 @@ const number = (value, min, max) => Number.isFinite(value) && value >= min && va
 
 // Accepts entries from this version, from earlier versions and from backup files.
 export function readEntry(raw) {
-  if (!/^[\w-]{11}$/.test(raw?.id || "") || typeof raw.title !== "string") return null;
+  if (typeof raw?.id !== "string" || !/^[\w-]{11}$/.test(raw.id) || typeof raw.title !== "string") return null;
   const progress = number(raw.progress, 0, 99.9);
   if (progress === null) return null;
   const removedAt = number(raw.removedAt, 0, 1e6);
   return {
     id: raw.id,
-    title: raw.title.slice(0, 1000),
+    title: videoTitle(raw.title, raw.id),
     channel: typeof raw.channel === "string" ? raw.channel.slice(0, 300) : "",
     duration: number(raw.duration, 0, 1e6) ?? 0,
     progress,

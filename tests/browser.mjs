@@ -2,23 +2,27 @@
 //   npm install --no-save puppeteer && node tests/browser.mjs [path to Chrome or Edge] [part of a check's name]
 // Set EXTENSION to a folder to check an unpacked release instead of the source.
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { COOKIE, startServer } from "./fake-server.mjs";
+import { zip } from "./takeout-fixture.mjs";
 
 const { default: puppeteer } = await import(process.env.PUPPETEER || "puppeteer");
 const NOW = Date.now() / 1000;
 const videoId = (number) => `v${String(number).padStart(10, "0")}`;
 
 export async function launch(server, options = {}) {
+  // Edge can restart itself before Puppeteer has connected to the test profile.
+  const edge = /msedge\.exe$/i.test(process.argv[2]);
   const browser = await puppeteer.launch({
     executablePath: process.argv[2] || undefined,
     pipe: true,
     enableExtensions: [resolve(process.env.EXTENSION || join(import.meta.dirname, ".."))],
-    userDataDir: mkdtempSync(join(tmpdir(), "unfinished-browser-")),
-    args: [`--host-resolver-rules=MAP www.youtube.com 127.0.0.1:${server.port}`, "--ignore-certificate-errors"],
+    args: [`--host-resolver-rules=MAP www.youtube.com 127.0.0.1:${server.port}`, "--ignore-certificate-errors",
+      ...(edge ? ["--edge-skip-compat-layer-relaunch"] : [])],
     ...options
+  }).catch((error) => {
+    server.close();
+    throw error;
   });
   await browser.setCookie({ name: "SAPISID", value: COOKIE, domain: ".youtube.com", path: "/", secure: true, sameSite: "Lax" });
   const target = await browser.waitForTarget((item) => item.url().endsWith("/dashboard.html"));
@@ -31,6 +35,7 @@ export async function launch(server, options = {}) {
 
 const text = (page, selector) => page.$eval(selector, (node) => node.textContent);
 const stored = (page) => page.evaluate(() => chrome.storage.local.get());
+const jobs = (page) => page.evaluate(async () => (await chrome.storage.session.get("finishing")).finishing || {});
 const finished = (page, timeout = 20000) => page.waitForFunction(async () => !(await chrome.storage.session.get("scan")).scan?.running &&
   document.querySelector("#outcome").textContent, { timeout });
 async function scan(page, timeout) {
@@ -47,6 +52,18 @@ async function endWorker(browser) {
   await (await worker.worker()).close();
 }
 
+async function loadFile(page, file) {
+  await page.click("#settings");
+  await page.evaluate(({ name, encoded }) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))], name));
+    const field = document.querySelector("#file");
+    field.files = transfer.files;
+    field.dispatchEvent(new Event("change"));
+  }, { name: file.name, encoded: Buffer.from(await file.arrayBuffer()).toString("base64") });
+  await page.waitForFunction(() => !document.querySelector("#settingsDialog").open);
+}
+
 // 5,000 watched videos over two years: 1 in 50 unfinished.
 const makeHistory = () => Array.from({ length: 5000 }, (_, index) => ({
   at: NOW - 3600 - index * 12600, id: videoId(index), title: `Video ${index}`, duration: 1000,
@@ -60,6 +77,159 @@ function makeCutHistory() {
 }
 
 const checks = {
+  async "Google fills a missing name without replacing a newer YouTube title or position"() {
+    const history = [
+      { id: videoId(1), title: "", duration: 400, progress: 100, at: NOW - 30 },
+      { id: videoId(2), title: "A new title", duration: 500, progress: 32, resumeAt: 160, at: NOW - 60 }
+    ];
+    const server = await startServer(history);
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      const items = history.map(({ id }, index) => ({ title: "Watched History title " + index,
+        titleUrl: "https://www.youtube.com/watch?v=" + id, time: "2018-01-01T00:00:00Z" }));
+      await loadFile(page, new File([JSON.stringify(items)], "watch-history.json"));
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 2);
+      const titles = () => page.$$eval(".card .title", (links) => links.map((a) => a.textContent));
+      assert.deepEqual(await titles(), ["History title 0", "A new title"]);
+      assert.deepEqual((await stored(page)).bars, { [videoId(1)]: 100, [videoId(2)]: 32 });
+      await scan(page);
+      await page.reload();
+      await page.waitForSelector('[data-group="history"]', { visible: true });
+      await page.click('[data-group="history"]');
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 2);
+      assert.deepEqual(await titles(), ["History title 0", "A new title"]);
+      assert.deepEqual(server.reports, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "names from old bars are fetched by exact ID without a watch or login, with native progress styling"() {
+    const history = [
+      { id: videoId(1), at: NOW, title: "Công nghệ & trò chơi 🎯", channel: "A channel" },
+      { id: videoId(2), at: NOW, title: "Wrong video", thumbnailId: videoId(3) }
+    ];
+    const server = await startServer(history);
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      const file = { format: "youtube-unfinished-dashboard", version: 2, videos: [],
+        bars: { [videoId(1)]: 61, [videoId(2)]: 100, [videoId(3)]: null } };
+      await loadFile(page, new File([JSON.stringify(file)], "backup.json"));
+      await page.click('[data-group="history"]');
+      await page.waitForFunction(() => document.querySelector(".card .title")?.textContent === "Công nghệ & trò chơi 🎯", { timeout: 6000 });
+      assert.equal(await text(page, ".card .channel"), "A channel");
+      assert.equal(await page.$eval(".card .title", (a) => a.title), history[0].title);
+      assert.equal(await page.$$eval(".card .title", (links) => links.some((link) => link.textContent === "Wrong video" || /^v\d+$/.test(link.textContent))), false);
+      const style = await page.$eval(".bar span", (el) => [getComputedStyle(el).height, getComputedStyle(el.parentElement).backgroundColor,
+        getComputedStyle(el).backgroundImage, el.style.width]);
+      assert.deepEqual(style, ["4px", "rgb(113, 113, 113)", "linear-gradient(90deg, rgb(255, 0, 51) 80%, rgb(255, 39, 145))", "61%"]);
+      await page.reload();
+      await page.waitForSelector('[data-group="history"]', { visible: true });
+      await page.click('[data-group="history"]');
+      await page.waitForFunction(() => document.querySelector(".card .title")?.textContent === "Công nghệ & trò chơi 🎯");
+      assert.equal(server.lookups.filter((id) => id === videoId(1)).length, 1);
+      assert.deepEqual(server.reports, []);
+      assert.equal(server.posts, 0);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "all history includes finished videos, Google-only entries and unknown bars without guessing"() {
+    const history = [
+      { id: videoId(1), at: NOW - 10, duration: 541, progress: 100, title: "Already finished" },
+      { id: videoId(2), at: NOW - 20, duration: 560, progress: null, title: "Forgotten" },
+      { id: videoId(3), at: NOW - 30, duration: 720, progress: 25, resumeAt: 180, title: "In progress" },
+      { id: videoId(1), at: NOW - 90000, duration: 541, progress: 83, title: "Earlier entry" },
+      { id: videoId(3), at: NOW - 90010, duration: 720, progress: 100, title: "Earlier viewing" }
+    ];
+    const server = await startServer(history);
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      const initial = await stored(page);
+      assert.deepEqual(initial.videos.map(({ id }) => id), [videoId(3)]);
+      assert.deepEqual([initial.bars[videoId(1)], initial.bars[videoId(3)]], [100, 25]);
+      await page.click('[data-group="history"]');
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 3);
+      const address = (selector) => page.$eval(selector + " .title", (node) => node.href);
+      assert.match(await address(".card"), /watch\?v=v0000000001$/);
+      assert.equal(await text(page, ".card .left"), "100% watched");
+      assert.equal(await text(page, ".card:nth-child(2) .left"), "Progress unknown");
+      assert.match(await address(".card:nth-child(3)"), /&t=180s$/);
+      const takeout = [2, 4, 4].map((n) => ({ header: "YouTube", title: "Đã xem Movie " + n,
+        titleUrl: "https://www.youtube.com/watch?v=" + videoId(n), time: "2016-07-18T01:02:03.000Z" }));
+      await loadFile(page, new File([JSON.stringify(takeout)], "watch-history.json"));
+      await page.waitForFunction(() => !document.querySelector("dialog[open]") && document.querySelectorAll(".card").length === 4);
+      await page.select("#historyFilter", "google");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 1);
+      assert.equal(await text(page, ".card .title"), "Movie 4");
+      assert.equal(await text(page, ".card .left"), "Progress unknown");
+      assert.equal(await page.$eval(".card .finish", (node) => node.hidden), false);
+      assert.deepEqual(server.reports, []);
+      assert.deepEqual((await stored(page)).bars, initial.bars);
+      await page.reload();
+      await page.waitForSelector('[data-group="history"]', { visible: true });
+      await page.click('[data-group="history"]');
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 4);
+      await page.type("#search", videoId(2));
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 1);
+      assert.equal(await text(page, ".card .title"), "Forgotten");
+      await page.click(".finish");
+      await message(page, "YouTube now shows it as watched");
+      assert.equal((await stored(page)).bars[videoId(2)], 100);
+      assert.deepEqual(Object.values(server.views).map((view) => view.id), [videoId(2)]);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "Takeout ZIP works without a scan and round-trips through a backup, with no viewing reports"() {
+    const server = await startServer([]);
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      const items = Array.from({ length: 125 }, (_, i) => ({ title: "Watched Clip " + i,
+        time: new Date((NOW - i * 80000) * 1000).toISOString(), titleUrl: "https://www.youtube.com/watch?v=" + videoId(i) }));
+      const file = zip({ "search-history.json": "not a watch history", "watch-history.json": JSON.stringify(items) });
+      await loadFile(page, file);
+      await message(page, "125 videos added");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 60);
+      assert.equal(await text(page, ".card .title"), "Clip 0");
+      await page.click("#next");
+      assert.equal(await text(page, "#range"), "61–120 of 125");
+      await page.click("#next");
+      assert.equal(await text(page, "#range"), "121–125 of 125");
+      assert.equal(await page.$$eval(".card", (cards) => cards.length), 5);
+      await page.select("#sort", "oldest");
+      assert.equal(await text(page, ".card .title"), "Clip 124");
+      await loadFile(page, file);
+      await message(page, "0 videos added");
+      await page.click("#settings");
+      // Capture the exact bytes offered by the Save a backup button.
+      const backup = await page.evaluate(async () => {
+        const saved = new Promise((resolve) => {
+          document.addEventListener("click", (event) => {
+            if (!event.target.download) return;
+            event.preventDefault();
+            resolve(fetch(event.target.href).then((reply) => reply.text()));
+          });
+        });
+        const click = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () { document.body.append(this); click.call(this); this.remove(); };
+        document.querySelector("#export").click();
+        return saved;
+      });
+      assert.equal(JSON.parse(backup).archive.length, 125);
+      await page.click("#settingsDialog menu button");
+      await page.evaluate(() => chrome.runtime.sendMessage({ type: "reset" }));
+      await page.waitForFunction(() => !document.querySelector(".card"));
+      await loadFile(page, new File([backup], "saved.json"));
+      await page.waitForSelector('[data-group="history"]', { visible: true });
+      await page.click('[data-group="history"]');
+      await page.waitForFunction(() => document.querySelector("#range").textContent.endsWith("of 125") && document.querySelector(".card"));
+      assert.equal(await text(page, ".card .title"), "Clip 124");
+      assert.deepEqual(server.reports, []);
+      assert.equal(server.posts, 0);
+    } finally { await browser.close(); server.close(); }
+  },
+
   async "YouTube's own pages show the whole History, and bars that YouTube has forgotten"() {
     const { history } = makeCutHistory();
     const server = await startServer(history, { latency: 60 });
@@ -90,6 +260,11 @@ const checks = {
       await tab.waitForFunction((id) => document.querySelector(`a[href$="${id}"] [data-unfinished-bar]`), {}, videoId(7));
       assert.deepEqual(await barOf(videoId(6)), ["100", "4px 160px 100% 100%"]);
       assert.deepEqual(await barOf(videoId(7)), ["40.7", "4px 160px 40.7% 100%"]);
+      const measured = await tab.$eval(`a[href$="${videoId(7)}"] yt-thumbnail-view-model`, (picture) => {
+        const style = getComputedStyle(picture, "::after");
+        return [style.backgroundImage, style.backgroundColor, style.bottom];
+      });
+      assert.deepEqual(measured, ["linear-gradient(90deg, rgb(255, 0, 51) 80%, rgb(255, 39, 145))", "rgb(113, 113, 113)", "0px"]);
       assert.deepEqual(await barOf("withbar____"), [null, null], "YouTube's own bar stays");
       assert.deepEqual(await barOf("newvideo___"), [null, null], "not known before the next scan");
       await page.bringToFront(); // A covered page cannot be clicked.
@@ -98,6 +273,7 @@ const checks = {
       await tab.reload();
       for (let load = 0; load < 9 && !await tab.$('a[href$="newvideo___"]'); load += 1) await tab.evaluate("more()");
       await tab.waitForFunction(() => document.querySelector('a[href$="newvideo___"] [data-unfinished-bar="forgotten"]'));
+      assert.deepEqual(await barOf("newvideo___"), ["forgotten", "4px 160px 0% 100%"]);
 
       // An element that YouTube uses again for another video follows it.
       await tab.$eval(`a[href$="newvideo___"]`, (link) => { link.href = "/watch?v=neverwatch1"; });
@@ -242,8 +418,16 @@ const checks = {
       await page.click(".card .finish");
       await message(page, "cannot be marked");
       assert.equal(await text(page, ".card .left"), "Not marked as watched");
+      assert.equal(await text(page, "#undo"), "Find in History");
       await page.click("#undo");
+      const result = await browser.waitForTarget((tab) => tab.url().includes("feed/history?query=Video%20107"));
+      assert.equal(new URL(result.url()).hash, "#unfinished=" + videoId(107));
+      await (await result.page()).close();
+      await page.bringToFront();
+      assert.deepEqual(await titles(), ["Video 107"]);
+      await page.click(".failed .remove");
       await page.waitForFunction(() => document.querySelectorAll(".card").length !== 1);
+      assert.deepEqual(await jobs(page), {});
 
       // Watched elsewhere: the card goes as soon as the dashboard is looked at again.
       Object.assign(history[157], { progress: 100, at: Date.now() / 1000 });
@@ -255,12 +439,244 @@ const checks = {
       assert.ok(Date.now() - started < 3000);
       assert.ok(server.posts - posts <= 2, `${server.posts - posts} requests for an update`);
 
-      // YouTube keeps no position beyond 24 hours. Trying would only move the bar back.
-      const reports = server.reports.length;
+      // YouTube keeps no position beyond 24 hours, yet a video of 103 hours gets its full bar.
       await page.click(".card .finish");
-      await message(page, "only the first 24 hours");
-      assert.equal(server.reports.length, reports);
+      await message(page, "YouTube now shows it as watched");
+      assert.equal(history[207].progress, 100);
       assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "Shift-click sends immediately after checking History, also for a 103-hour video"() {
+    const history = [
+      { id: videoId(1), at: NOW - 10, duration: 541, progress: 65, category: "Gaming" },
+      { id: videoId(2), at: NOW - 20, duration: 373250, trackingLength: 86400, progress: 23, resumeAt: 86400 }
+    ];
+    const server = await startServer(history, { latency: 60, recordDelay: 0 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      await page.evaluate(() => {
+        window.states = [];
+        chrome.storage.session.onChanged.addListener(({ finishing }) => {
+          if (finishing) window.states.push(...Object.values(finishing.newValue).map(job => job.state));
+        });
+      });
+      await page.keyboard.down("Shift");
+      const start = Date.now();
+      await page.click(".finish");
+      await message(page, "YouTube now shows it as watched", 4000);
+      console.log("Shift-click to confirmation (ms)", Date.now() - start);
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 1);
+      await page.click(".finish");
+      await page.keyboard.up("Shift");
+      await page.waitForFunction(() => !document.querySelector(".card"), { timeout: 4000 });
+      assert.equal(await page.evaluate(() => window.states.includes("waiting")), false);
+      assert.deepEqual(Object.values(server.views).map(({ id, starts }) => [id, starts]), [[videoId(1), 1], [videoId(2), 1]]);
+      assert.deepEqual(history.map(({ progress }) => progress), [100, 100]);
+      assert.deepEqual((await stored(page)).videos, []);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "marking quickly retries the end of a 9:01 gaming video without another viewing"() {
+    const history = [{ id: videoId(1), at: NOW - 500, duration: 541, progress: 99, category: "Gaming" }];
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      server.records = false;
+      await page.click(".finish");
+      await page.waitForFunction(async () => Object.values((await chrome.storage.session.get("finishing")).finishing || {})
+        .some((job) => job.state === "checking"), { timeout: 12000 });
+      assert.equal((await stored(page)).videos[0].progress, 99, "a 204 response does not count");
+      assert.equal(history[0].progress, 99);
+      server.records = true;
+      await message(page, "YouTube now shows it as watched", 12000);
+      const data = await stored(page);
+      assert.deepEqual(data.videos, []);
+      assert.equal(data.bars[videoId(1)], 100);
+      assert.deepEqual(Object.values(server.views).map(({ starts, watched }) => [starts, watched]), [[1, 541]]);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "marking never starts a viewing for a finished or an inaccessible video"() {
+    const history = [
+      { id: videoId(2), at: NOW - 200, duration: 541, progress: 60 },
+      { id: videoId(3), at: NOW - 300, duration: 270, progress: 20, membersOnly: true }
+    ];
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      history[0].progress = 100; // Already watched on another device.
+      server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
+      await page.click(".card:nth-child(1) .finish");
+      await page.click(".card:nth-child(2) .finish");
+      await page.waitForFunction(() => document.querySelectorAll(".card.failed").length === 1 && !document.querySelector(".busy"));
+      assert.deepEqual((await stored(page)).videos.map(({ id }) => id), [videoId(3)]);
+      assert.deepEqual(server.reports, []);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "marking can be cancelled after losing the worker and never comes back after reset"() {
+    const history = [{ id: videoId(1), at: NOW - 500, duration: 541, progress: 98 }];
+    const server = await startServer(history);
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      await page.click(".finish");
+      await message(page, "Marking as watched");
+      await endWorker(browser);
+      await page.click("#undo");
+      await page.waitForFunction(() => !document.querySelector(".busy"), { timeout: 3500 });
+      assert.deepEqual(await jobs(page), {});
+      assert.equal(await page.evaluate(async () => Boolean(await chrome.alarms.get("resume"))), false);
+      await page.click(".finish");
+      await message(page, "Marking as watched");
+      await endWorker(browser);
+      await page.evaluate(() => chrome.runtime.sendMessage({ type: "reset" }));
+      await page.evaluate(() => chrome.runtime.sendMessage({ type: "resume" }));
+      assert.deepEqual(await jobs(page), {});
+      assert.deepEqual(await stored(page), {});
+      assert.deepEqual(server.reports, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "marking resumes a delayed check without starting another viewing"() {
+    const history = [{ id: videoId(1), at: NOW - 50, category: "Music", duration: 541, progress: 20 }];
+    const server = await startServer(history, { latency: 60, recordDelay: 6200 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      await page.click(".finish");
+      await page.waitForFunction(async () => Object.values((await chrome.storage.session.get("finishing")).finishing || {})
+        .some((job) => job.state === "checking"), { timeout: 12000 });
+      assert.equal((await stored(page)).videos.length, 1);
+      await endWorker(browser);
+      await page.reload();
+      await message(page, "YouTube now shows it as watched", 16000);
+      assert.deepEqual(Object.values(server.views).map(({ starts }) => starts), [1]);
+      assert.deepEqual((await stored(page)).videos, []);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "a lost History connection stops a music check without replaying or pretending it succeeded"() {
+    const history = [{ id: videoId(1), category: "Music", duration: 541, progress: 80, at: NOW - 100 }];
+    const server = await startServer(history);
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      server.records = false;
+      server.fail = (_, url) => server.reports.length && url.includes("/browse?") ? 503 : null;
+      await page.click(".finish");
+      await page.waitForSelector("#sendNow", { visible: true });
+      await page.click("#sendNow");
+      await message(page, "could not be reached", 12500);
+      assert.equal((await stored(page)).videos[0].progress, 80);
+      assert.equal(Object.keys(server.views).length, 1);
+      assert.equal((await jobs(page))[videoId(1)].state, "failed");
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "send now checks History after a lost reply and a stale server cannot undo it on restart"() {
+    const history = [{ id: videoId(1), at: NOW - 500, duration: 541, progress: 41, membersOnly: true, playable: true }];
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      const stale = server.youtube;
+      server.dropEnd = true;
+      await page.click(".finish");
+      await page.waitForSelector("#sendNow", { visible: true, timeout: 2500 });
+      await page.click("#sendNow");
+      await message(page, "YouTube now shows it as watched", 4500);
+      assert.deepEqual((await stored(page)).videos, []);
+      assert.deepEqual(Object.values(server.views).map(({ starts }) => starts), [1]);
+      assert.equal(history[0].progress, 100);
+      await endWorker(browser);
+      server.youtube = stale;
+      await scan(page);
+      assert.equal((await stored(page)).bars[videoId(1)], 100);
+      assert.deepEqual((await stored(page)).videos, []);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "marking accepts a full 103-hour History bar and refuses mismatched player URLs"() {
+    const history = [
+      { id: videoId(1), duration: 373250, at: NOW - 100, progress: 99, title: "Top 100,000 Moon Photos 🌕" },
+      { id: videoId(2), duration: 541, at: NOW - 200, progress: 10, trackingId: videoId(1) }
+    ];
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      history[0].progress = 100;
+      // Its new position is visible only when searching History, beyond the first page.
+      history.push(...Array.from({ length: 105 }, (_, i) => ({
+        id: videoId(i + 10), at: NOW - i / 2, duration: 900, progress: 100, title: "Other"
+      })));
+      server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
+      await page.click(".finish");
+      await message(page, "YouTube now shows it as watched", 3000);
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 1);
+      await page.click(".finish");
+      await page.waitForSelector(".failed", { timeout: 9000 });
+      assert.deepEqual((await stored(page)).videos.map(({ id }) => id), [videoId(2)]);
+      assert.deepEqual(server.reports, []);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "a late confirmation clears the failure and the next scan keeps the confirmed position"() {
+    const history = [{ id: videoId(1), at: NOW - 100, progress: 99, duration: 541, membersOnly: true }];
+    const server = await startServer(history);
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      await page.click(".finish");
+      await message(page, "cannot be marked");
+      history[0].progress = 100;
+      server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
+      await scan(page);
+      assert.deepEqual(await jobs(page), {});
+      await page.click('[data-group="history"]');
+      await page.waitForSelector(".card");
+      assert.equal(await text(page, ".card .left"), "100% watched");
+      assert.equal(await page.$eval(".card .finish", (button) => button.hidden), true);
+      assert.deepEqual(server.reports, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "the History shortcut identifies the exact member video and shows only its native bar"() {
+    const history = [1, 2].map((n) => ({ id: videoId(n), at: NOW - n * 30, title: "Same title",
+      duration: 500, membersOnly: true, progress: 30 }));
+    const server = await startServer(history);
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      for (const entry of history) entry.progress = null;
+      server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
+      await page.click(".card:nth-child(2) .in-history");
+      const tab = await (await browser.waitForTarget((target) => target.url().includes("history?query=Same%20title"))).page();
+      await tab.waitForSelector("[data-unfinished-target]", { timeout: 3500 });
+      assert.deepEqual(await tab.$$eval("[data-unfinished-target]", (nodes) => nodes.map((n) => n.href.slice(-11))), [videoId(2)]);
+      assert.equal(await tab.$("[data-unfinished-target] [data-unfinished-bar]"), null);
+      // On direct navigation YouTube can strip the query before it searches.
+      server.clearQuery = true;
+      await tab.reload();
+      await tab.waitForFunction(() => document.title === "Results for Same title", { timeout: 3500 });
+      await tab.waitForSelector("[data-unfinished-target]", { timeout: 3500 });
+      assert.equal(await tab.$eval("[data-unfinished-target]", (link) => link.href.slice(-11)), videoId(2));
+      await tab.type('input[name="query"]', " test");
+      assert.equal(await tab.$eval('input[name="query"]', (input) => input.value), "Same title test");
+      assert.deepEqual(server.reports, []);
+      assert.equal((await stored(page)).videos.length, 2);
     } finally { await browser.close(); server.close(); }
   },
 
@@ -273,7 +689,7 @@ const checks = {
       await scan(page);
       await page.click(".card .finish");
       await page.click(".card:nth-child(2) .finish");
-      await message(page, "only after its full length", 30000);
+      await message(page, "in the background", 30000);
       assert.match(await text(page, ".card .left"), /^Marking, \d+ sec left$/);
       assert.equal(history[7].progress, 1);
       // Stop one of them. The other goes on without the dashboard, and after its worker has ended.
@@ -287,7 +703,7 @@ const checks = {
       for (let wait = 0; wait < 180 && history[7].progress !== 100; wait += 1) await new Promise((done) => setTimeout(done, 250));
       assert.equal(history[7].progress, 100);
       assert.equal(history[57].progress, 1);
-      assert.ok(Object.keys(server.views).length <= 3, "one viewing for each song, and one more after the worker has ended");
+      assert.deepEqual(Object.values(server.views).map(({ starts }) => starts), [1, 1], "one playback per song across restarts");
       await other.goto(url);
       await other.waitForFunction(() => document.querySelector(".card .title")?.textContent === "Video 57" && !document.querySelector(".busy"));
       assert.deepEqual(server.problems, []);
@@ -308,7 +724,7 @@ const checks = {
       await page.click(".card .finish");
       await failed();
       await message(page, "Check that your watch history is turned on");
-      assert.equal(Object.keys(server.views).length, 2, "never more than two viewings");
+      assert.equal(Object.keys(server.views).length, 1, "only one viewing, even when history is paused");
       server.records = true;
 
       // Signed out in the meantime.

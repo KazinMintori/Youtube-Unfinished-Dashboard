@@ -33,6 +33,7 @@
     <div class="tools" id="tools">
       <div class="groups" id="groups" role="group">
         <button type="button" data-group="all"></button>
+        <button type="button" data-group="history" data-t="history"></button>
         <button type="button" data-group="started"></button>
         <button type="button" data-group="middle"></button>
         <button type="button" data-group="ending"></button>
@@ -43,10 +44,25 @@
       <input id="search" type="search" autocomplete="off" spellcheck="false" data-t-label="search">
       <select id="sort" data-t-label="sort">
         <option value="recent" data-t="recent"></option>
+        <option value="oldest" data-t="oldest"></option>
         <option value="shortest" data-t="shortest"></option>
         <option value="furthest" data-t="furthest"></option>
         <option value="title" data-t="byTitle"></option>
       </select>
+    </div>
+    <div class="archive-tools" id="archiveTools" hidden>
+      <select id="historyFilter" data-t-label="history">
+        <option value="any" data-t="allVideos"></option>
+        <option value="complete" data-t="completed"></option>
+        <option value="partial" data-t="partial"></option>
+        <option value="unknown" data-t="unknown"></option>
+        <option value="google" data-t="googleOnly"></option>
+        <option value="members" data-t="members"></option>
+        <option value="shorts">Shorts</option>
+      </select>
+      <span id="range" role="status"></span>
+      <button id="prev" class="button" type="button" data-t="prev"></button>
+      <button id="next" class="button" type="button" data-t="next"></button>
     </div>
     <p id="note" class="note" hidden><span></span> <button id="removeAll" class="link" type="button" data-t="removeAll"></button></p>
     <ul id="grid" class="grid"></ul>
@@ -59,7 +75,11 @@
 
   <footer class="foot" data-t="privacy"></footer>
 
-  <div id="toast" class="toast" role="status" hidden><span></span> <button id="undo" class="link" type="button"></button></div>
+  <div id="toast" class="toast" role="status" hidden>
+    <span></span>
+    <button id="sendNow" class="link" type="button" data-t="sendNow" hidden></button>
+    <button id="undo" class="link" type="button"></button>
+  </div>
 
   <dialog id="settingsDialog" aria-labelledby="settingsHeading">
     <form method="dialog">
@@ -81,12 +101,14 @@
       </select>
       <h3 data-t="data"></h3>
       <p id="bars"></p>
+      <p class="takeout"><a href="https://takeout.google.com/settings/takeout/custom/youtube" target="_blank" rel="noreferrer">Google Takeout</a> <span data-t="takeout"></span></p>
       <div class="row">
         <button id="export" class="button" type="button" data-t="export"></button>
         <button id="import" class="button" type="button" data-t="import"></button>
         <button id="reset" class="button danger" type="button" data-t="reset"></button>
       </div>
-      <input id="file" type="file" accept=".json,application/json" hidden>
+      <p id="importState" role="status" hidden data-t="importing"></p>
+      <input id="file" type="file" accept=".json,.zip,application/json,application/zip" hidden>
       <menu><button class="button primary" data-t="done"></button></menu>
     </form>
   </dialog>
@@ -112,7 +134,14 @@
       </a>
       <a class="title" target="_blank" rel="noreferrer"></a>
       <p class="channel"></p>
-      <p class="facts"><span class="left"></span><span class="percent"></span><button class="finish" type="button">✓</button><button class="remove" type="button"></button></p>
+      <p class="facts">
+        <span class="left"></span><span class="percent"></span>
+        <button class="finish" type="button">✓</button>
+        <button class="in-history" type="button" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v5h5M3.5 9a9 9 0 1 1 .3 7M12 7v5l3.5 2"/></svg>
+        </button>
+        <button class="remove" type="button"></button>
+      </p>
     </li>
   </template>
 </body>

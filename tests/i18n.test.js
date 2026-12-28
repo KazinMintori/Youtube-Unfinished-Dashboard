@@ -8,12 +8,12 @@ const languages = ["en", "vi", "es", "ja"];
 const keys = [...new Set([
   ...[...source("dashboard.html").matchAll(/data-t(?:-label)?="(\w+)"/g)].map((match) => match[1]),
   ...[...source("dashboard.js").matchAll(/\bt\([^()"]*"(\w+)"(?:[^()"]*"(\w+)")?/g)].flatMap((match) => [match[1], match[2]]).filter(Boolean),
-  "all", "started", "middle", "ending", "members", "membersNote", "removeOne", "undo", "tryAgain", "stop", "stopTitle", "removeTitle", "putBackTitle", "signedOut", "finishFailed", "finishRefused", "finishTooLong", "missing", "removed", "missingNote", "removedNote", "firstText", "noMatch", "noneText",
-  "complete", "stopped", "signedOut", "offline", "refused", "unreadable", "empty", "noProgress", "incomplete"
+  "all", "started", "middle", "ending", "members", "membersNote", "findHistory", "undo", "tryAgain", "stop", "stopTitle", "removeTitle", "putBackTitle", "signedOut", "finishFailed", "finishRefused", "missing", "removed", "missingNote", "removedNote", "firstText", "noMatch", "noneText",
+  "complete", "stopped", "signedOut", "offline", "refused", "unreadable", "empty", "noProgress", "incomplete", "historyNote", "allVideos"
 ])];
 
 test("every text exists in every language with the same placeholders", () => {
-  const values = { count: 2, time: "T", read: 5, found: 6, ago: "A", seconds: "S", percent: "P", title: "N" };
+  const values = { count: 2, start: 1, end: 2, time: "T", read: 5, found: 6, ago: "A", seconds: "S", percent: "P", title: "N" };
   const used = {};
   for (const name of languages) {
     useLanguage(name);
