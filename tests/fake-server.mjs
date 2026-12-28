@@ -64,7 +64,7 @@ export async function startServer(history, { latency = 0, recordDelay = 1200, ..
 
   // A successful report and the new bar becoming readable are separate events.
   const snapshot = () => fakeYouTube(history.map((entry) => ({ ...entry })), options);
-  const state = { youtube: snapshot(), signedIn: true, problems: [], reports: [], views: {}, records: true, posts: 0, open: 0, peak: 0, fail: null, latency, lookups: [] };
+  const state = { youtube: snapshot(), signedIn: true, problems: [], reports: [], views: {}, records: true, posts: 0, open: 0, peak: 0, fail: null, latency, lookups: [], erased: [] };
   const sessions = new Set();
   const server = createSecureServer(tls, async (request, response) => {
     if (request.method === "GET" && request.url.startsWith("/oembed?")) {
@@ -119,7 +119,7 @@ export async function startServer(history, { latency = 0, recordDelay = 1200, ..
       }
       return response.writeHead(204).end();
     }
-    if (request.method !== "POST" || !/^\/youtubei\/v1\/(browse|player)\?/.test(request.url)) {
+    if (request.method !== "POST" || !/^\/youtubei\/v1\/(browse|player|feedback)\?/.test(request.url)) {
       response.writeHead(404).end();
       return;
     }
@@ -146,6 +146,17 @@ export async function startServer(history, { latency = 0, recordDelay = 1200, ..
     if (status === "drop") return request.stream.close(2);
     if (status) return response.writeHead(status, { "content-type": "application/json" }).end("{}");
     response.writeHead(200, { "content-type": "application/json" });
+    if (request.url.startsWith("/youtubei/v1/feedback")) {
+      const { feedbackTokens } = JSON.parse(body);
+      state.erased.push(...feedbackTokens);
+      if (!state.ignoreFeedback) {
+        for (let index = history.length - 1; index >= 0; index -= 1) {
+          if (feedbackTokens.includes(`erase-${history[index].id}`)) history.splice(index, 1);
+        }
+        setTimeout(() => { state.youtube = snapshot(); }, recordDelay);
+      }
+      return response.end(JSON.stringify({ feedbackResponses: [{ isProcessed: true }] }));
+    }
     if (request.url.startsWith("/youtubei/v1/player")) {
       const entry = history.find((item) => item.id === JSON.parse(body).videoId);
       if (!entry) return response.end(JSON.stringify({ playabilityStatus: { status: "ERROR" } }));

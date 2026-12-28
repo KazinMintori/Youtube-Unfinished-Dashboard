@@ -8,14 +8,21 @@ const clock = (seconds) => {
   return parts.map((part, index) => index ? String(part).padStart(2, "0") : part).join(":");
 };
 
-export function lockup(entry) {
+// The menu of an entry. Only a page read in full carries it.
+const removal = ({ id }) => ({ menuButton: { buttonViewModel: { onTap: { innertubeCommand: { showSheetCommand: { items: [
+  { title: { content: "Save to Watch later" }, onTap: { feedbackEndpoint: { feedbackToken: `other-${id}`, contentId: id, actions: [] } } },
+  { title: { content: "Remove from watch history" }, onTap: { feedbackEndpoint: { feedbackToken: `erase-${id}`, contentId: id,
+    actions: [{ replaceEnclosingAction: {} }, { hideItemSectionVideosByIdCommand: { videoId: id } }] } } }
+] } } } } } });
+
+export function lockup(entry, mask) {
   const bar = entry.progress == null ? {} : { progressBar: { thumbnailOverlayProgressBarViewModel: {
     startPercent: entry.progress >= 100 ? 100 : Math.max(10, Math.floor(entry.progress)) } } };
   return { lockupViewModel: {
     contentId: entry.id,
     contentImage: { thumbnailViewModel: { overlays: [{ thumbnailBottomOverlayViewModel: {
       badges: [{ thumbnailBadgeViewModel: { text: clock(entry.duration ?? 600) } }], ...bar } }] } },
-    metadata: { lockupMetadataViewModel: { title: { content: entry.title ?? `Video ${entry.id}` },
+    metadata: { lockupMetadataViewModel: { ...(mask ? {} : removal(entry)), title: { content: entry.title ?? `Video ${entry.id}` },
       metadata: { contentMetadataViewModel: { metadataRows: [{
         metadataParts: [{ text: { content: entry.channel ?? "Channel" } }],
         ...(entry.membersOnly ? { badges: [{ badgeViewModel: { badgeStyle: "BADGE_MEMBERS_ONLY" } }] } : {}) }] } } } },
@@ -34,8 +41,8 @@ export function fakeYouTube(history, { pageSize = 100, render = lockup, sign = (
   server.browse = (body, mask) => {
     server.requests += 1;
     server.masks.push(mask);
-    if (body.query) {
-      const matches = entries.filter((item) => item.title?.toLowerCase().includes(body.query.toLowerCase()));
+    if (body.query) { // As seen on the real one, its search leaves out members-only videos.
+      const matches = entries.filter((item) => !item.membersOnly && item.title?.toLowerCase().includes(body.query.toLowerCase()));
       return fakeYouTube(matches, { pageSize, render, sign }).browse({ browseId: body.browseId }, mask);
     }
     let index = 0;

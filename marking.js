@@ -1,4 +1,4 @@
-import { readHistory } from "./history.js";
+import { FIELD_MASK, parsePage, readHistory } from "./history.js";
 import { historyQuery } from "./library.js";
 
 const YOUTUBE = "https://www.youtube.com";
@@ -180,6 +180,52 @@ async function hasFullBar(entry, api, search = false) {
     if (query && query !== entry.id) await check(query);
   }
   return first?.progress === 100;
+}
+
+// The command behind "Remove from watch history" in a video's menu.
+function removalToken(node, id) {
+  if (!node || typeof node !== "object") return null;
+  const { feedbackToken, contentId, actions } = node.feedbackEndpoint ?? {};
+  if (feedbackToken && contentId === id &&
+      actions?.some((action) => action.hideItemSectionVideosByIdCommand?.videoId === id)) return feedbackToken;
+  for (const child of Object.values(node)) {
+    const token = removalToken(child, id);
+    if (token) return token;
+  }
+  return null;
+}
+
+// YouTube offers this even for a video that the account can no longer open. It
+// removes every viewing of the video. True once the video has left the History.
+export async function eraseViews({ id, watchedAt }, signal) {
+  const api = createApi(signal, 3);
+  const found = new AbortController();
+  const search = createApi(AbortSignal.any([signal, found.signal]), 3);
+  const lists = (json) => parsePage(json).videos.some((video) => video.id === id);
+  // The saved time is an estimate within one page, and a page rarely covers a week.
+  const body = await new Promise((resolve, reject) => {
+    readHistory({
+      request: async (query, mask) => {
+        const json = await search.call("browse", query, mask);
+        if (lists(json)) resolve(query);
+        return json;
+      },
+      onPage() {},
+      ...(watchedAt ? { since: Math.floor(watchedAt) - 7 * 86400 } : {})
+    }).then(() => resolve(null), reject);
+  });
+  found.abort(new Error("found"));
+  if (!body) throw new ScanError("unavailable");
+  const token = removalToken(await api.call("browse", body), id);
+  if (!token) throw new ScanError("unreadable");
+  await api.call("feedback", { feedbackTokens: [token], isFeedbackTokenUnencrypted: false, shouldMerge: false });
+  for (const wait of [500, 1500, 3000, 6000, 10000]) {
+    await pause(wait, signal);
+    const page = await api.call("browse", body, FIELD_MASK);
+    if (parsePage(page).signedOut) throw new ScanError("signedOut");
+    if (!lists(page)) return true;
+  }
+  return false;
 }
 
 export function strategyFor(length, category) {

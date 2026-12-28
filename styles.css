@@ -119,11 +119,11 @@ select { padding: 0 10px; }
 .facts button { flex: none; }
 .facts button.remove { margin-right: -8px; }
 .percent { flex: 1; }
-.finish, .remove, .in-history { width: 32px; height: 32px; padding: 0 0 4px; border: 0; border-radius: 50%; background: none; color: var(--soft); font-size: 20px; line-height: 1; }
-.in-history { display: grid; place-items: center; padding: 0; margin-right: -8px; }
-.in-history svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.finish, .remove, .in-history, .erase { width: 32px; height: 32px; padding: 0 0 4px; border: 0; border-radius: 50%; background: none; color: var(--soft); font-size: 20px; line-height: 1; }
+.in-history, .erase { display: grid; place-items: center; padding: 0; margin-right: -8px; }
+.in-history svg, .erase svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .finish { margin-right: -8px; padding: 0; font: 600 15px/1 "Segoe UI Symbol", system-ui, sans-serif; }
-.finish:hover, .remove:hover, .in-history:hover { background: var(--raised); color: var(--text); }
+.finish:hover, .remove:hover, .in-history:hover, .erase:hover { background: var(--raised); color: var(--text); }
 .remove.text { width: auto; padding: 0 8px; border-radius: 8px; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .busy .thumb { opacity: .45; }
 .busy .percent, .failed .percent { visibility: hidden; }
@@ -174,7 +174,7 @@ menu { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
   .title { margin: 10px 10px 0; font-size: 14px; }
   .channel { margin: 4px 10px 8px; }
   .facts { gap: 4px; margin: auto 10px 0; }
-  .finish, .in-history { margin-right: -4px; }
+  .finish, .in-history, .erase { margin-right: -4px; }
   .left:not(:empty) { flex: 1; min-width: 0; line-height: 1.2; }
   .left:not(:empty) + .percent { display: none; }
 }

@@ -87,6 +87,7 @@ function createCard(id) {
   const card = $("#card").content.firstElementChild.cloneNode(true);
   card.querySelector(".finish").addEventListener("click", (event) => finish(id, event.shiftKey));
   card.querySelector(".in-history").addEventListener("click", () => openHistory(id, card.videoTitle));
+  card.querySelector(".erase").addEventListener("click", () => askErase(id, card.videoTitle));
   card.querySelector(".remove").addEventListener("click", () => isBusy(id) ? send({ type: "stopFinish", id }) : changeOne(id));
   // Small 16:9 image first; the larger one only for dense screens.
   const image = card.querySelector("img");
@@ -161,9 +162,14 @@ function updateCard(card, entry) {
   finishButton.setAttribute("aria-label", t("finishTitle", { title }));
   const button = card.querySelector(".remove");
   const lookup = card.querySelector(".in-history");
-  lookup.hidden = busy || (!inHistory && !entry.membersOnly);
+  // YouTube's own search of the History leaves out members-only videos.
+  lookup.hidden = busy || !inHistory || entry.membersOnly === true;
   lookup.title = t("findHistory");
   lookup.setAttribute("aria-label", t("findTitle", { title }));
+  const erase = card.querySelector(".erase");
+  erase.hidden = busy || !entry.membersOnly || !isActive(entry);
+  erase.title = t("erase");
+  erase.setAttribute("aria-label", t("eraseTitle", { title }));
   button.hidden = inHistory && !busy;
   const removed = entry.group === "removed";
   button.classList.toggle("text", removed || busy);
@@ -359,12 +365,28 @@ function announce(before, after) {
       if (toastId === id) $("#toast").hidden = true;
     } else if (state === "watching") toast(t("finishSlow", { title, time: formatDuration(remaining(after[id])) }), null, id);
     else if (state === "done") toast(t("finished", { title }), null, id);
-    else if (reason === "unavailable") toast(t("finishUnavailable"), ["findHistory", () => openHistory(id, name)], id);
+    else if (reason === "unavailable") toast(t("finishUnavailable"), videos.find((entry) => entry.id === id)?.membersOnly
+      ? ["erase", () => askErase(id, title)] : ["findHistory", () => openHistory(id, name)], id);
     else if (state === "failed") {
       toast(t(reason === "signedOut" ? "signedOut" : reason === "notRecorded" ? "finishFailed" : "finishRefused"), ["tryAgain", () => finish(id)], id);
     } else if (toastId === id && before[id].state !== "done") $("#toast").hidden = true;
   }
 }
+
+let erasing;
+function askErase(id, title) {
+  erasing = { id, title: title || t("untitled") };
+  $("#eraseDialog p").textContent = t("eraseText", erasing);
+  $("#eraseDialog").returnValue = "";
+  $("#eraseDialog").showModal();
+}
+$("#eraseDialog").addEventListener("close", async ({ target }) => {
+  if (target.returnValue !== "delete") return;
+  const { id, title } = erasing;
+  toast(t("erasing", { title }));
+  const { ok } = await send({ type: "erase", id });
+  toast(t(ok ? "erased" : "eraseFailed", { title }));
+});
 
 function openHistory(id, title) {
   const query = historyQuery(title);

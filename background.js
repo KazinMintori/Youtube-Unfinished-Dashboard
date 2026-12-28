@@ -1,6 +1,6 @@
-import { allowRequests, createApi, pause, ScanError, view } from "./marking.js";
+import { allowRequests, createApi, eraseViews, pause, ScanError, view } from "./marking.js";
 import { readHistory } from "./history.js";
-import { clearArchive, findArchived, noteVideos, readArchiveEntry } from "./archive.js";
+import { clearArchive, findArchived, forgetVideo, noteVideos, readArchiveEntry } from "./archive.js";
 import { addBars, applyPage, fromArray, importBackup, noteBars, pageTime, putBack, remove, toArray } from "./library.js";
 
 const UNDO_MS = 1500;
@@ -301,6 +301,29 @@ async function finish(id, previous, immediate = false) {
   }
 }
 
+// Only for videos the account cannot open, which can never be marked as watched.
+async function erase(id) {
+  const videos = await library;
+  const entry = videos.get(id) ?? await findArchived(id);
+  if (!entry?.membersOnly || finishing.has(id)) return { ok: false };
+  stayAwake();
+  try {
+    await allowRequests();
+    if (!await eraseViews(entry, new AbortController().signal)) return { ok: false };
+    watched.set(id, Date.now()); // A server that is behind must not bring it back.
+    videos.delete(id);
+    bars.delete(id);
+    barsChanged = true;
+    pendingTitles.delete(id);
+    await forgetVideo(id);
+    await setJob(id, null);
+    await save({ archiveAt: Date.now() }, true);
+    await chrome.storage.session.set({ confirmed: Object.fromEntries(watched) });
+  } finally {
+    rest();
+  }
+}
+
 async function stopFinish(id) {
   const all = await jobs;
   const controller = finishing.get(id)?.controller;
@@ -340,6 +363,7 @@ const actions = {
     else finish(id, { ...job, until: Date.now() });
   },
   stopFinish: ({ id }) => stopFinish(id),
+  erase: ({ id }) => erase(id),
   async remove({ ids }) {
     const videos = await library;
     await Promise.all(ids.map(stopFinish));

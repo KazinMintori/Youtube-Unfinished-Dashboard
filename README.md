@@ -50,7 +50,8 @@ Search by title, channel or video ID. Sort by most recent, oldest, least time le
 
 - **✓** checks YouTube History while you have 1.5 seconds to **Undo**. **Shift + click ✓** skips that delay, as does **Send now**. Both still check History before sending a viewing report. A new viewing can change your position, move the video up in History and affect recommendations. **Stop** cancels pending work. It cannot reverse reports already received.
 - **Checking YouTube** means the extension is waiting for a full bar on the matching video ID. A successful HTTP response alone never counts. If the check times out, the video stays on the list. A later scan can still confirm it.
-- **The clock** opens a search in [YouTube History](https://www.youtube.com/feed/history). The extension outlines thumbnails with the exact video ID and hides its own saved bars in that view. To remove an inaccessible members-only video from your account, check the title and channel before choosing **More → Remove from watch history** on YouTube. This can remove earlier viewings of the same video. The extension never deletes account history.
+- **The clock** opens a search in [YouTube History](https://www.youtube.com/feed/history). The extension outlines thumbnails with the exact video ID and hides its own saved bars in that view. It appears in **All history**.
+- **The bin** appears on members-only videos, which cannot be marked as watched without a membership. After you confirm, the extension uses YouTube's own **Remove from watch history** for that one video, then reads your History again to check that it is gone. YouTube deletes every viewing of the video together with its progress bar, and this cannot be undone. Nothing else in your account is ever deleted.
 - **×** hides the video from the unfinished list. Restore it with **Undo** or from **Removed**.
 
 ![A removed video with the option to undo](docs/images/undo.webp)
@@ -135,11 +136,11 @@ This was measured on one real account in December 2026, and the method for video
 
 ## Privacy and permissions
 
-Your list is stored in your browser and nowhere else. The extension has no server, no analytics and no third-party code. It contacts `www.youtube.com` for your history and for missing titles, and `i.ytimg.com`, YouTube's image host, for thumbnails. It changes something in your account only when you press ✓. On YouTube's pages it reads which videos the thumbnails belong to, draws the bars, and helps the History page to load.
+Your list is stored in your browser and nowhere else. The extension has no server, no analytics and no third-party code. It contacts `www.youtube.com` for your history and for missing titles, and `i.ytimg.com`, YouTube's image host, for thumbnails. It changes something in your account only when you press ✓, or confirm removing a members-only video. On YouTube's pages it reads which videos the thumbnails belong to, draws the bars, and helps the History page to load.
 
 | Permission | Why it is needed |
 | --- | --- |
-| Access to `www.youtube.com` | To request your watch history, to draw the progress bars and keep the History page loading, and, when you press ✓, to report a video as watched |
+| Access to `www.youtube.com` | To request your watch history, to draw the progress bars and keep the History page loading, and, when you ask for it, to report a video as watched or remove one from your History |
 | `cookies` | YouTube expects each history request to be signed with a value from your sign-in cookie. The extension reads that cookie, computes the signature and sends it only to `www.youtube.com`. The cookie is never stored. |
 | `declarativeNetRequestWithHostAccess` | YouTube refuses requests that come from an extension's address. This sets the `Origin` header on the extension's own requests and affects no others. |
 | `alarms` | To resume work that the browser interrupted |

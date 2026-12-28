@@ -418,12 +418,12 @@ const checks = {
       await page.click(".card .finish");
       await message(page, "cannot be marked");
       assert.equal(await text(page, ".card .left"), "Not marked as watched");
-      assert.equal(await text(page, "#undo"), "Find in History");
+      assert.equal(await text(page, "#undo"), "Remove from YouTube History");
       await page.click("#undo");
-      const result = await browser.waitForTarget((tab) => tab.url().includes("feed/history?query=Video%20107"));
-      assert.equal(new URL(result.url()).hash, "#unfinished=" + videoId(107));
-      await (await result.page()).close();
-      await page.bringToFront();
+      await page.waitForSelector("#eraseDialog[open]");
+      assert.match(await text(page, "#eraseDialog p"), /“Video 107”/);
+      await page.click('#eraseDialog [value="cancel"]');
+      assert.deepEqual(server.erased, []);
       assert.deepEqual(await titles(), ["Video 107"]);
       await page.click(".failed .remove");
       await page.waitForFunction(() => document.querySelectorAll(".card").length !== 1);
@@ -653,15 +653,65 @@ const checks = {
     } finally { await browser.close(); server.close(); }
   },
 
-  async "the History shortcut identifies the exact member video and shows only its native bar"() {
+  async "a members-only video can be removed from YouTube's History, and nothing else goes with it"() {
+    const { history } = makeCutHistory();
+    const [member, other] = [history[260], history[310]];
+    Object.assign(member, { title: "For members", membersOnly: true, progress: 10, resumeAt: 8, duration: 1112 });
+    Object.assign(other, { title: "Also for members", membersOnly: true, progress: 10, resumeAt: 2, duration: 979 });
+    history.push({ ...member, at: member.at - 40 * 86400 });
+    const rest = history.filter(({ id }) => id !== member.id).length;
+    const server = await startServer(history, { latency: 60 });
+    const { browser, page } = await launch(server, { headless: true });
+    try {
+      await scan(page);
+      await page.click('[data-group="members"]');
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 2);
+      assert.equal(await page.$eval(".card .in-history", (button) => button.hidden), true);
+      await page.click(".card .erase");
+      await page.waitForSelector("#eraseDialog[open]");
+      assert.match(await text(page, "#eraseDialog p"), /“For members”/);
+      await page.keyboard.press("Escape");
+      await new Promise((done) => setTimeout(done, 300));
+      assert.deepEqual(server.erased, [], "nothing happens without the confirmation");
+      await page.click(".card .erase");
+      await page.click('#eraseDialog [value="delete"]');
+      await message(page, "No longer in your YouTube History: For members");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 1);
+      assert.deepEqual(server.erased, [`erase-${member.id}`]);
+      assert.equal(history.length, rest);
+      assert.equal(Object.hasOwn((await stored(page)).bars, member.id), false);
+
+      // An answer that sounds like success is not enough: the video must really be gone.
+      server.ignoreFeedback = true;
+      await page.click(".card .erase");
+      await page.click('#eraseDialog [value="delete"]');
+      await message(page, "still shows “Also for members”", 30000);
+      assert.deepEqual((await stored(page)).videos.filter((video) => video.membersOnly).map(({ id }) => id), [other.id]);
+      // Only members-only videos can be removed, whatever a message asks for.
+      const { ok } = await page.evaluate((id) => chrome.runtime.sendMessage({ type: "erase", id }), history[7].id);
+      assert.equal(ok, false);
+      await scan(page);
+      await page.click('[data-group="history"]');
+      await page.type("#search", "for members");
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 1);
+      assert.equal(await text(page, ".card .title"), "Also for members");
+      assert.equal(server.erased.length, 2);
+      assert.deepEqual(server.reports, []);
+      assert.deepEqual(server.problems, []);
+    } finally { await browser.close(); server.close(); }
+  },
+
+  async "the History shortcut identifies the exact video and shows only its native bar"() {
     const history = [1, 2].map((n) => ({ id: videoId(n), at: NOW - n * 30, title: "Same title",
-      duration: 500, membersOnly: true, progress: 30 }));
+      duration: 500, progress: 30 }));
     const server = await startServer(history);
     const { browser, page } = await launch(server, { headless: true });
     try {
       await scan(page);
       for (const entry of history) entry.progress = null;
       server.youtube = (await import("./fake-youtube.mjs")).fakeYouTube(history);
+      await page.click('[data-group="history"]');
+      await page.waitForFunction(() => document.querySelectorAll(".card").length === 2);
       await page.click(".card:nth-child(2) .in-history");
       const tab = await (await browser.waitForTarget((target) => target.url().includes("history?query=Same%20title"))).page();
       await tab.waitForSelector("[data-unfinished-target]", { timeout: 3500 });

@@ -149,6 +149,7 @@ async function transaction(mode, work) {
 
 export const readArchive = () => transaction("readonly", (store) => store.getAll());
 export const findArchived = (id) => transaction("readonly", (store) => store.get(id));
+export const forgetVideo = (id) => transaction("readwrite", (store) => store.delete(id));
 export const clearArchive = () => transaction("readwrite", (store) => store.clear());
 
 export function noteVideos(rows) {
